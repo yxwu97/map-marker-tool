@@ -1,0 +1,75 @@
+{
+  "dispatcher": "/root",
+  "agent": "/root/plan_review",
+  "role": "ewan-plan-reviewer",
+  "run_id": "desktop-map-plan-20261203-fidelity",
+  "return": "complete/fail, 1 high, 3 medium",
+  "reviewed_plan_sha256": "5e8ab651d724576ca0d1bce8b224ce51b8492b429fee797839b927788ab7853e",
+  "pencil_screenshots_inspected": [
+    "KNuxu",
+    "QUmCm",
+    "N2rWwn"
+  ],
+  "structure_original": {
+    "command": [
+      "python3",
+      "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+      "map-marker-tool/design/地图标注桌面版开发计划.md",
+      "--repo",
+      ".",
+      "--json"
+    ],
+    "started_at": "2026-12-03T18:34:00.933489+08:00",
+    "finished_at": "2026-12-03T18:34:00.956597+08:00",
+    "returncode": 1,
+    "output": {
+      "plan": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool/design/地图标注桌面版开发计划.md",
+      "shape": "document",
+      "repo": "/Users/solution/v.Vision-Based-Algorithm",
+      "stats": {
+        "lines": 356,
+        "headings": 17,
+        "stages": 5,
+        "tasks": 16,
+        "acceptance_items": 0
+      },
+      "errors": [
+        {
+          "code": "E004",
+          "message": "阶段编号重复：M1",
+          "line": 347,
+          "hint": "与第 81 行重复"
+        }
+      ],
+      "warnings": []
+    }
+  },
+  "structure_heading_disambiguated": {
+    "command": [
+      "python3",
+      "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+      "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool/design/tmp_xk7d3lg.md",
+      "--repo",
+      ".",
+      "--json"
+    ],
+    "started_at": "2026-12-03T18:34:00.957911+08:00",
+    "finished_at": "2026-12-03T18:34:00.975972+08:00",
+    "returncode": 0,
+    "output": {
+      "plan": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool/design/tmp_xk7d3lg.md",
+      "shape": "document",
+      "repo": "/Users/solution/v.Vision-Based-Algorithm",
+      "stats": {
+        "lines": 356,
+        "headings": 17,
+        "stages": 4,
+        "tasks": 16,
+        "acceptance_items": 0
+      },
+      "errors": [],
+      "warnings": []
+    }
+  },
+  "interpretation": "原件 347 行为里程碑引用。对照副本仅将标题内 M1–M3 改称前三个里程碑。逐行核对原件实际有 A01–A10 十行，脚本不识别该表格首列格式。"
+}

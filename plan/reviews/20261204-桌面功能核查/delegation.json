@@ -1,0 +1,8 @@
+{
+  "dispatcher_agent": "/root",
+  "reviewer_agent": "/root/independent_review",
+  "role": "ewan-plan-reviewer",
+  "activity": "实际调用 collaboration.spawn_agent 委派，收到独立审核发现和完整契约 JSON，调度者按源码复核。",
+  "submission_run_id": "20261204-desktop-function-plan-review",
+  "policy_id": "formal-review"
+}

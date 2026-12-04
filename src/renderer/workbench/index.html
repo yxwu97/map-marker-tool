@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>STCM 地图标注</title>
+  <link rel="stylesheet" href="./styles/workbench.css">
+  <script type="module" src="./core/app.js"></script>
+</head>
+<body>
+  <div id="app" class="app is-hub">
+    <header id="titlebar"><strong>STCM 地图标注</strong><span id="document-title">项目中心</span><span id="app-version" hidden></span></header>
+    <main id="hub" aria-label="项目中心"></main>
+    <header id="toolbar" aria-label="全局操作栏">
+      <div id="map-heading"><button id="back-to-hub" class="icon" title="返回项目中心" aria-label="返回项目中心">⌂</button><span id="project-name"></span><strong id="map-name"></strong><button id="version" data-command="map.history"></button></div>
+      <button id="palette-trigger" data-command="command.open">⌕　输入命令、书架编号或业务编号 <kbd>⌘ K</kbd></button>
+      <div id="global-actions"><span id="save-state"></span><button data-command="export.menu">导出 ▾</button><button id="save-draft" data-command="draft.save">保存草稿</button><button id="publish" class="primary" data-command="draft.publish">发布版本</button></div>
+    </header>
+    <div id="middle">
+      <aside id="sidebar" aria-label="项目地图">
+        <nav id="rail" aria-label="工作区切换">
+          <button id="toggle-sidebar" class="icon" aria-label="收起地图栏" title="收起地图栏">‹</button>
+          <button class="icon rail-tab" data-panel="maps" aria-label="地图" title="地图">▤</button>
+          <button class="icon rail-tab" data-panel="tools" aria-label="工具" title="工具">⚙</button>
+          <button class="icon rail-tab" data-panel="operations" aria-label="操作记录" title="操作记录">↶</button>
+        </nav>
+        <div id="side-content"></div>
+      </aside>
+      <section id="viewport" aria-label="地图视口">
+        <canvas id="map-canvas" tabindex="0" aria-label="标注地图"></canvas>
+        <div id="empty-map"><h2>添加楼层底图</h2><button class="primary" id="first-import">导入底图…</button></div>
+        <div id="canvas-tools" class="canvas-chrome">
+          <div class="canvas-strip"><button data-mode="select" data-command="map.selectionTool">选择</button><button data-mode="pan" data-command="map.panTool">平移</button><button data-mode="fit" data-command="shelf.fit">框选识别</button><button data-command="shelf.new">手工补建</button><button data-command="region.new">绘制区域</button></div>
+          <div class="canvas-strip right"><button class="icon" data-command="draft.undo" title="撤销" aria-label="撤销">↶</button><button class="icon" data-command="draft.redo" title="重做" aria-label="重做">↷</button><button class="icon" data-command="draft.history" title="操作记录" aria-label="操作记录">⋯</button><button class="icon" data-command="tool.display" title="显示设置" aria-label="显示设置">⚙</button></div>
+        </div>
+        <p id="canvas-hint" hidden></p>
+        <div id="map-overview" class="canvas-chrome"><canvas id="overview-canvas" aria-label="地图概览"></canvas><span>地图概览</span></div>
+        <div id="canvas-footer" class="canvas-chrome">
+          <div id="map-legend"><span>成排候选</span><span>待复核</span><span>当前选中</span></div>
+          <div class="map-zoom"><div id="scale-bar"></div><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-value" aria-label="原始比例">100%</button><button id="zoom-in" aria-label="放大">+</button><button data-command="map.fit">适配</button></div>
+        </div>
+        <div id="editor-slot"></div>
+        <div id="map-notice" role="status" hidden></div>
+      </section>
+      <aside id="inspector" aria-label="检查器">
+        <div id="resize-inspector" role="separator" aria-orientation="vertical" aria-label="检查器宽度" tabindex="0" title="拖动调宽，双击复位"></div>
+        <div id="inspector-tabs" role="tablist" aria-label="检查内容"><button role="tab" data-tab="shelves">书架</button><button role="tab" data-tab="regions">区域</button></div>
+        <div id="inspector-content"></div>
+      </aside>
+      <section id="tool-workspace" hidden></section>
+      <div id="palette-layer" hidden></div>
+    </div>
+    <footer id="statusbar"><span id="coordinate-status">栅格　—　　 世界坐标　—</span><span id="display-status"></span><span>离线 · 单人编辑</span></footer>
+    <div id="modal-layer" hidden></div>
+    <div id="menu-layer" hidden></div>
+    <div id="live-status" aria-live="polite" class="visually-hidden"></div>
+  </div>
+</body>
+</html>

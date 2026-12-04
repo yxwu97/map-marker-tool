@@ -1,0 +1,31 @@
+{
+  "name": "map-marker-tool",
+  "productName": "地图标注",
+  "version": "1.0.1",
+  "description": "Offline desktop tool for annotating floor maps",
+  "private": true,
+  "type": "module",
+  "main": "src/main/index.js",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "electron-forge start",
+    "package": "node scripts/build.mjs package",
+    "make": "node scripts/build.mjs make",
+    "probe:runtime": "node scripts/probe-runtime.mjs",
+    "test": "node --test \"tests/**/*.test.*\""
+  },
+  "config": {
+    "forge": "./forge.config.cjs"
+  },
+  "dependencies": {
+    "electron-squirrel-startup": "1.0.1"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "8.0.1",
+    "@electron-forge/maker-dmg": "8.0.1",
+    "@electron-forge/maker-squirrel": "8.0.1",
+    "electron": "45.6.0"
+  }
+}

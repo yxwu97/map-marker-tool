@@ -1,0 +1,279 @@
+.tool-page {
+  min-width: 0;
+  height: 100%;
+  min-height: 432px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 16px 26px 24px;
+  background: #10171d;
+}
+.tool-heading {
+  flex: 0 0 auto;
+  padding: 0 0 28px;
+  border-bottom: 1px solid var(--stroke);
+}
+.tool-page .tool-back {
+  min-height: 30px;
+  padding: 0;
+  color: var(--mint);
+  font-size: 13px;
+  font-weight: 600;
+  border: 0;
+  background: transparent;
+}
+.tool-trail {
+  margin-top: 11px;
+  color: var(--muted);
+}
+.tool-heading h2 {
+  margin: 8px 0 7px;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.28;
+}
+.tool-description {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.tool-columns {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 425px;
+  display: grid;
+  grid-template-columns: clamp(235px, 32%, 374px) minmax(0, 1fr);
+  gap: 22px;
+}
+.tool-panel {
+  min-width: 0;
+  min-height: 0;
+  padding: 14px 16px 16px;
+  background: var(--panel);
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius);
+}
+.tool-panel h3 {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+.tool-parameters {
+  overflow: auto;
+}
+.tool-parameters .field {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+}
+.tool-parameters .field > span,
+.tool-parameters .field small {
+  color: var(--muted);
+}
+.tool-parameters input:not([type='checkbox']),
+.tool-parameters select,
+.tool-parameters textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 8px;
+}
+.tool-control-action { display: block; margin-top: 18px; min-height: 34px; }
+.tool-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.45;
+}
+.tool-check input[type='checkbox'],
+.tool-result-row input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  min-height: auto;
+  padding: 0;
+  accent-color: var(--mint);
+}
+.tool-check-group,
+.tool-stepper,
+.tool-readout {
+  min-height: 38px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius);
+  background: var(--raise);
+}
+.tool-check-group,
+.tool-readout {
+  padding: 6px 10px;
+  align-content: center;
+}
+.tool-check-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+}
+.tool-stepper,
+.tool-point-actions {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px;
+}
+.tool-point-actions { grid-template-columns: minmax(0, 1fr) auto auto; }
+.tool-stepper button {
+  border: 0;
+  background: transparent;
+}
+.tool-stepper input[type='number'],
+.tool-rotation {
+  text-align: center;
+  border: 0;
+  align-content: center;
+}
+.tool-readout {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tool-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.tool-acknowledgement { margin-top: 12px; }
+.tool-preview {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tool-preview-body {
+  min-height: 0;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow: auto;
+}
+.tool-canvas {
+  position: relative;
+  flex: 1 1 168px;
+  min-height: 116px;
+  background: var(--view);
+  overflow: hidden;
+  border-radius: 4px;
+}
+.tool-canvas canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.tool-canvas canvas[tabindex] { cursor: crosshair; }
+.tool-footer {
+  min-height: 65px;
+  margin-top: auto;
+  padding-top: 14px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--stroke);
+  color: var(--muted);
+}
+.tool-footer > div:first-child { min-width: 0; }
+.tool-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 10px;
+}
+.tool-actions button { min-height: 36px; min-width: 80px; }
+.tool-actions .tool-apply { min-width: 132px; }
+.tool-feedback {
+  color: var(--mint);
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.tool-feedback:empty { display: none; }
+.tool-feedback[data-tone='error'] { color: var(--error); }
+.tool-feedback[data-tone='warning'], .tool-warning { color: var(--warning); }
+.tool-preview-note {
+  line-height: 1.5;
+  color: var(--muted);
+}
+.tool-preview-note.tool-warning { color: var(--warning); }
+.tool-coordinate-list {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 9px 10px;
+  gap: 6px 20px;
+  background: var(--raise);
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius);
+}
+.tool-coordinate-list > div { display: flex; gap: 6px; align-items: baseline; }
+.tool-coordinate-list dt { color: var(--muted); }
+.tool-coordinate-list dd { font-variant-numeric: tabular-nums; }
+.tool-recognition-actions {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tool-parameters progress {
+  width: 100%;
+  margin: 12px 0 4px;
+  accent-color: var(--mint);
+}
+.tool-recognition-results {
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: 58%;
+  overflow: auto;
+  border-top: 1px solid var(--stroke);
+  padding-top: 8px;
+}
+.tool-result-heading,
+.tool-result-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 3px 0;
+}
+.tool-result-heading h4 { margin: 0; }
+.tool-result-heading select { min-height: 29px; }
+.tool-result-rows {
+  margin: 5px 0;
+  border-top: 1px solid var(--stroke);
+}
+.tool-result-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  border-bottom: 1px solid var(--stroke);
+  padding: 4px 2px;
+}
+.tool-result-row > span { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.tool-result-row small { display: block; color: var(--muted); }
+.tool-result-row button { min-height: 28px; padding-inline: 7px; }
+.tool-result-category { color: var(--muted); white-space: nowrap; }
+.tool-result-category.new { color: var(--mint); }
+.tool-result-category.match { color: #a6c8ff; }
+.tool-result-category.conflict { color: var(--warning); }
+@media (max-height: 780px) {
+  .tool-page { padding-block: 10px 12px; gap: 14px; }
+  .tool-heading { padding-bottom: 12px; }
+  .tool-trail { margin-top: 4px; }
+  .tool-heading h2 { margin-top: 4px; font-size: 26px; }
+  .tool-footer { min-height: 55px; padding-top: 8px; }
+}
+@media (max-width: 1000px) {
+  .tool-page { padding-inline: 16px; }
+  .tool-columns { gap: 12px; }
+  .tool-panel { padding-inline: 10px; }
+  .tool-result-row { flex-wrap: wrap; gap: 4px 6px; }
+}

@@ -1,0 +1,10 @@
+apiVersion: stackpilot.io/v1alpha1
+kind: System
+metadata:
+  id: map-marker-tool
+  name: 地图标注桌面版
+  description: 离线 STCM 和 STCMX 地图标注
+spec:
+  desktopApp:
+    bundlePath: out/地图标注-darwin-arm64/地图标注.app
+    bundleId: com.mapmarkertool.desktop
