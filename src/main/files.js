@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, open, realpath, rename, rm, stat } from 'node:fs/promises';
+import { lstat, open, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, win32 } from 'node:path';
 import { AppError, ERROR_CODES } from '../shared/contracts/index.js';
 import { MAX_MAP_BYTES } from '../shared/map/index.js';
+import { commitExclusiveNewFile, hasReliableFileIdentity, normalizePathKey, renameWithRetry,
+  validateWindowsPathBudget } from './win-fs.js';
 
 const purposes = Object.freeze({
   'project-create': { save: true, title: '新建地图标注项目', extensions: ['mapproject'] },
@@ -34,6 +36,10 @@ export function fileDenied(message = '文件授权不存在或已失效，请重
 export function ioError(error) {
   if (error instanceof AppError) return error;
   if (error.code === 'ENOENT') return new AppError(ERROR_CODES.NOT_FOUND, '找不到所选文件或目录。');
+  if (error.code === 'EEXIST') return fileDenied('目标文件已存在，请重新选择保存位置。');
+  if (error.code === 'ENAMETOOLONG') {
+    return new AppError(ERROR_CODES.INVALID_ARGUMENT, '保存路径层级过深或文件名过长，请选择层级更浅的目录。');
+  }
   if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) return fileDenied('所选文件或目录不可访问。');
   const reason = error.code === 'ENOSPC' ? '存储空间不足。' : '请检查选定位置和文件占用情况。';
   return new AppError(ERROR_CODES.IO_ERROR, reason, { retryable: true });
@@ -55,16 +61,16 @@ function sameOutputState(first, second) {
   return Object.keys(first).every(key => first[key] === second[key]);
 }
 
-export async function localFileIdentity(filename, create = false) {
+export async function localFileIdentity(filename, create = false, { platform = process.platform } = {}) {
   const absolute = resolve(filename);
   const path = create && !await outputState(absolute)
     ? join(await realpath(dirname(absolute)), basename(absolute))
     : await realpath(absolute);
-  const keys = ['path:' + (process.platform === 'win32' ? path.toLowerCase() : path)];
+  const keys = ['path:' + normalizePathKey(path, platform)];
   if (!create || await outputState(path)) {
     const info = await stat(path, { bigint: true });
     if (!info.isFile()) throw fileDenied('请选择普通项目文件。');
-    if (info.ino) keys.push('file:' + String(info.dev) + ':' + String(info.ino));
+    if (hasReliableFileIdentity(info)) keys.push(`file:${info.dev}:${info.ino}`);
   }
   return { path, keys };
 }
@@ -110,12 +116,15 @@ export function createFileCapabilities({ dialog, window, scope }) {
     if (!selectedPath || !entry.extensions.includes(extname(selectedPath).slice(1).toLowerCase())) {
       throw fileDenied('所选文件的扩展名与用途不一致。');
     }
+    if (entry.save) validateWindowsPathBudget(selectedPath, { tempSuffixLength: 52 });
     const path = entry.save
       ? join(await realpath(dirname(selectedPath)), basename(selectedPath))
       : await realpath(selectedPath);
     let observed = null;
-    if (entry.save) observed = await outputState(path);
-    else {
+    if (entry.save) {
+      validateWindowsPathBudget(path, { tempSuffixLength: 52 });
+      observed = await outputState(path);
+    } else {
       const info = await stat(path);
       if (!info.isFile() || (entry.maxBytes && info.size > entry.maxBytes)) {
         throw fileDenied('所选文件类型或大小超出此操作支持的范围。');
@@ -173,18 +182,25 @@ export function pngBytes(value, { width, height }) {
   return bytes;
 }
 
-export async function writeOutputAtomic({ path, observed }, bytes) {
+export async function writeOutputAtomic({ path, observed }, bytes, options = {}) {
+  validateWindowsPathBudget(path, { tempSuffixLength: 52, platform: options.platform });
   const temporary = join(dirname(path), '.map-marker-' + randomUUID() + '.tmp');
   let handle;
+  const verifyTarget = async () => {
+    if (!sameOutputState(observed, await outputState(path))) throw fileDenied('输出目标已变化，请重新选择。');
+  };
   try {
     handle = await open(temporary, 'wx', 0o600);
     await handle.writeFile(bytes);
     await handle.sync();
     await handle.close();
     handle = undefined;
-    if (!sameOutputState(observed, await outputState(path))) throw fileDenied('输出目标已变化，请重新选择。');
-    if (observed) await rename(temporary, path);
-    else await link(temporary, path);
+    if (observed) {
+      await renameWithRetry(temporary, path, { ...options, beforeAttempt: verifyTarget });
+    } else {
+      await verifyTarget();
+      await commitExclusiveNewFile(temporary, path, bytes, options);
+    }
     return { path, byteLength: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') };
   } catch (error) {
     throw ioError(error);

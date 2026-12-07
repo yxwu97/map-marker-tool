@@ -5,6 +5,7 @@ import {
 } from '../../commands/index.js';
 import { gridToWorld } from '../../../shared/map/index.js';
 import { describeMapScaleRelation, quadCenter } from '../../../shared/annotations/index.js';
+import { normalizePlatform, paletteTriggerShortcutLabel } from '../../../shared/platform-ui.js';
 import { COPYRIGHT_TEXT, REPO_GITHUB_URL, VERSION_HISTORY } from '../../../shared/version-history.js';
 import { mountProjectHub } from '../views/project-hub.js';
 import { openImportDialog } from '../views/import-dialog.js';
@@ -58,6 +59,7 @@ const actionLabel = {
 const layoutDefaults = {
   leftCollapsed: false, rightWidth: 322, showCornerNumbers: true, showCornerCoordinates: false, showAuxiliaries: true,
 };
+const platform = normalizePlatform(window.mapMarker?.platform);
 const smallWindow = matchMedia('(max-width: 960px)');
 const handlers = Object.create(null);
 const shelfLabelCache = createShelfLabelCache();
@@ -91,7 +93,7 @@ function context() {
   const scoped = scope();
   const { revision, status, parse, snapshot, calibration } = state.version ?? {};
   return {
-    ...scoped, project: state.session?.project, session: state.session, map: state.map, version: state.version,
+    ...scoped, platform, project: state.session?.project, session: state.session, map: state.map, version: state.version,
     maps: state.session?.maps, mode: state.mode, deletingMap: state.deletingMap, analysis: state.analysis,
     savingProjectAs: state.savingProjectAs,
     recognition: state.recognition, shelfCalibration: state.shelfCalibration,
@@ -1477,6 +1479,10 @@ let started = false;
 export async function start() {
   if (started) return workbench;
   started = true;
+  document.documentElement.dataset.platform = platform;
+  if (platform !== 'darwin') {
+    document.querySelector('#palette-trigger kbd').textContent = paletteTriggerShortcutLabel(platform);
+  }
   const appVersion = window.mapMarker?.appVersion;
   byId('copyright-notice').textContent = COPYRIGHT_TEXT;
   if (appVersion) {

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, utilityProcess } from 'electron';
 import { AppError, ERROR_CODES, errorResult, okResult } from '../shared/contracts/index.js';
 import { cropBounds } from '../shared/exports/index.js';
 import { COMPANY_WEBSITE_URL, REPO_GITHUB_URL } from '../shared/version-history.js';
@@ -14,6 +14,8 @@ import {
 import { closeChannel, jobChannel, requestChannel, validateRequest, workerMethods } from './ipc-contract.js';
 import { createPreferences } from './preferences.js';
 import { createProjectHost } from './project-host.js';
+import { hasReliableFileIdentity, nativeResolvedPath, renameWithRetry, sameFilePath, unlinkVerifiedWithRetry,
+  validateWindowsPathBudget } from './win-fs.js';
 
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
 const preload = fileURLToPath(new URL('../preload/index.cjs', import.meta.url));
@@ -56,10 +58,6 @@ async function fileEntry(path) {
   }
 }
 
-function sameFile(first, second) {
-  return first && second && first.dev === second.dev && first.ino === second.ino;
-}
-
 async function openUserManual() {
   const path = join(app.getPath('userData'), 'docs', 'user-manual.html');
   const temporary = path + '.' + randomUUID() + '.tmp';
@@ -67,11 +65,13 @@ async function openUserManual() {
   try {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(temporary, content, { flag: 'wx', mode: 0o600 });
-    await rename(temporary, path);
+    await renameWithRetry(temporary, path);
   } finally {
     await rm(temporary, { force: true }).catch(() => {});
   }
-  if (await shell.openPath(path)) throw new AppError(ERROR_CODES.IO_ERROR, '无法在浏览器中打开用户手册。');
+  if (await shell.openPath(path)) {
+    throw new AppError(ERROR_CODES.IO_ERROR, '无法在默认浏览器中打开离线用户手册，请检查系统默认浏览器设置。');
+  }
   return true;
 }
 
@@ -82,6 +82,7 @@ export async function startDesktop({
   forkWorker = () => utilityProcess.fork(worker, [], { serviceName: '地图标注项目服务' }),
   show = true,
 } = {}) {
+  if (process.platform !== 'darwin') Menu?.setApplicationMenu?.(null);
   const preferences = await createPreferences(join(app.getPath('userData'), 'workspace-preferences.json'), {
     defaultProjectDir: join(app.getPath('documents'), '地图标注项目'),
   });
@@ -142,12 +143,14 @@ export async function startDesktop({
     const window = new BrowserWindow({
       ...titleOptions, width: 1440, height: 900, useContentSize: true, minWidth: 820, minHeight: 610,
       icon: windowsIcon,
+      autoHideMenuBar: process.platform !== 'darwin',
       title: '地图标注', backgroundColor: '#0C1217', show: false,
       webPreferences: {
         preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
-        additionalArguments: [`--map-marker-app-version=${app.getVersion()}`],
+        additionalArguments: [`--map-marker-app-version=${app.getVersion()}`, `--map-marker-platform=${process.platform}`],
       },
     });
+    if (process.platform !== 'darwin') window.setMenuBarVisibility?.(false);
     const contents = window.webContents;
     const contentsId = contents.id;
     const state = { window, contents, fileKeys: [], exports: new Map(), guard: false, approveClose: false };
@@ -192,8 +195,10 @@ export async function startDesktop({
   async function newProjectPath(name) {
     const filename = projectFilename(name);
     const { defaultProjectDir } = preferences.getSettings();
+    validateWindowsPathBudget(join(defaultProjectDir, filename));
     await mkdir(defaultProjectDir, { recursive: true });
     const path = join(await realpath(defaultProjectDir), filename);
+    validateWindowsPathBudget(path);
     if (await fileEntry(path)) throw nameCollision();
     return path;
   }
@@ -246,7 +251,7 @@ export async function startDesktop({
       verifyIdentity(actual);
       const binding = nextHost.requireBinding(nextInfo.sessionId);
       if (nextInfo.readOnly || nextInfo.project.id !== saved.summary.project.id ||
-          nextInfo.project.name !== saved.summary.project.name || binding.path !== actual.path ||
+          nextInfo.project.name !== saved.summary.project.name || !sameFilePath(binding.path, actual.path) ||
           !binding.keys.every(key => actual.keys.includes(key))) throw fileDenied('无法以可写方式打开另存后的项目。');
       await preferences.copyProjectPreferences(source.path, actual.path).catch(() => {});
       if (state.window.isDestroyed()) throw fileDenied('发起另存为的窗口已关闭。');
@@ -310,24 +315,20 @@ export async function startDesktop({
     if (!info.isFile()) throw fileDenied('最近项目位置已变化，请重新打开该项目后再删除。');
     const identity = await localFileIdentity(path);
     if (identity.keys.some(key => documents.has(key))) throw fileDenied('项目正在打开，请先关闭项目。');
-    if (identity.path !== path || (entry.fileKey && !identity.keys.includes(entry.fileKey))) {
-      throw fileDenied('最近项目文件已替换，请重新打开该项目后再删除。');
+    if (!sameFilePath(identity.path, path) || !hasReliableFileIdentity(info) ||
+        entry.fileKey !== `file:${info.dev}:${info.ino}` || !identity.keys.includes(entry.fileKey)) {
+      throw fileDenied('无法确认最近项目文件的唯一磁盘身份或文件已被替换，已保留磁盘文件；您可仅从列表移除记录或手动删除文件。');
     }
     const sidecars = await Promise.all([path + '-wal', path + '-shm'].map(async file => ({
       file, original: await fileEntry(file),
     })));
-    if (sidecars.some(({ original }) => original && !original.isFile())) {
-      throw fileDenied('项目辅助文件位置已变化，无法删除。');
+    if (sidecars.some(({ original }) => original && (!original.isFile() || !hasReliableFileIdentity(original)))) {
+      throw fileDenied('无法确认项目辅助文件的磁盘身份，已保留磁盘文件。');
     }
-    const current = await fileEntry(path);
-    if (!current) return;
-    if (!sameFile(info, current)) throw fileDenied('删除前项目文件已替换，请重新定位。');
-    await unlink(path);
+    await unlinkVerifiedWithRetry(path, info);
     const cleanup = await Promise.allSettled(sidecars.map(async ({ file, original }) => {
-      const present = await fileEntry(file);
-      if (!present) return;
-      if (!sameFile(original, present)) throw fileDenied('项目辅助文件已替换。');
-      await rm(file, { force: true });
+      if (original) await unlinkVerifiedWithRetry(file, original);
+      else if (await fileEntry(file)) throw fileDenied('项目辅助文件已替换。');
     }));
     if (cleanup.some(result => result.status === 'rejected')) {
       throw new AppError(ERROR_CODES.IO_ERROR, '项目文件已删除，部分关联的 SQLite 文件未能清理。');
@@ -451,7 +452,7 @@ export async function startDesktop({
     switch (method) {
       case 'files.pick': return state.files.pick(params);
       case 'files.release': return state.files.release(token);
-      case 'files.reveal': shell.showItemInFolder(state.files.reveal(params.outputId)); return true;
+      case 'files.reveal': shell.showItemInFolder(nativeResolvedPath(state.files.reveal(params.outputId))); return true;
       case 'project.current': return state.host.current();
       case 'project.recent': return preferences.listRecent();
       case 'project.saveAs': return saveProjectAs(state, params, requestId);
@@ -476,7 +477,7 @@ export async function startDesktop({
         const entry = preferences.findRecent(params.recentId);
         if (!entry) throw missing();
         const file = await localFileIdentity(entry.path);
-        shell.showItemInFolder(file.path);
+        shell.showItemInFolder(nativeResolvedPath(file.path));
         return true;
       }
       case 'project.removeRecent': return removeRecent(params);

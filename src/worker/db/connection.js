@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, unlinkSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { nativeResolvedPath } from '../../main/win-fs.js';
 import { AppError, ERROR_CODES } from '../../shared/contracts/index.js';
 import { APPLICATION_ID, INITIAL_SCHEMA, REQUIRED_TABLES, SCHEMA_VERSION } from './schema.js';
 
@@ -33,10 +33,18 @@ export function mapDatabaseError(error) {
 
   if (error.code === 'ENOENT') return new AppError(ERROR_CODES.NOT_FOUND, '找不到项目文件或其所在目录。');
   if (error.code === 'EEXIST') return new AppError(ERROR_CODES.FILE_DENIED, '目标文件已存在，请选择其他位置。');
+  if (error.code === 'ENAMETOOLONG') {
+    return new AppError(ERROR_CODES.INVALID_ARGUMENT, '保存路径层级过深或文件名过长，请选择层级更浅的目录。');
+  }
   if (['EACCES', 'EPERM', 'EROFS'].includes(error.code)) {
     return new AppError(ERROR_CODES.FILE_DENIED, '没有目标位置的访问权限。');
   }
-  if (['EBUSY', 'ENOSPC', 'EIO'].includes(error.code)) {
+  if (error.code === 'EBUSY') {
+    return new AppError(ERROR_CODES.IO_ERROR, '项目文件正被其他程序或云同步盘占用，请关闭占用后重试。', {
+      retryable: true,
+    });
+  }
+  if (['ENOSPC', 'EIO'].includes(error.code)) {
     return new AppError(ERROR_CODES.IO_ERROR, '文件被占用或存储不可用，请检查后重试。', { retryable: true });
   }
   return error;
@@ -93,11 +101,18 @@ export function inspectProjectIdentity(db, expectedVersion = SCHEMA_VERSION) {
   return { applicationId, schemaVersion, project: readProject(db) };
 }
 
+export function existingDatabaseUri(filename, { readOnly = false, platform = process.platform } = {}) {
+  const uri = pathToFileURL(nativeResolvedPath(filename, platform), { windows: platform === 'win32' });
+  // Keep the UNC host in the filesystem path so SQLite sees an empty URI authority.
+  const path = uri.host ? `file:////${uri.host}${uri.pathname}` : uri.href;
+  return `${path}?mode=${readOnly ? 'ro' : 'rw'}`;
+}
+
 export function openExistingDb(filename, { readOnly = false, schemaVersion = SCHEMA_VERSION } = {}) {
   let db;
   try {
     // SQLite URI mode=rw guarantees a failed open cannot create a new project.
-    const uri = `${pathToFileURL(resolve(filename)).href}?mode=${readOnly ? 'ro' : 'rw'}`;
+    const uri = existingDatabaseUri(filename, { readOnly });
     db = new DatabaseSync(uri, { readOnly });
     configureSession(db);
     inspectProjectIdentity(db, schemaVersion);
@@ -135,8 +150,10 @@ export function createProjectDb(filename, {
     });
     return db;
   } catch (error) {
-    db?.close();
-    if (created) unlinkSync(filename);
+    try { db?.close(); } catch { /* Preserve the original creation error. */ }
+    if (created) {
+      try { unlinkSync(filename); } catch { /* A Windows file lock may defer cleanup. */ }
+    }
     throw mapDatabaseError(error);
   }
 }

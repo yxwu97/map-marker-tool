@@ -5,6 +5,7 @@ import {
   isTextEditing, menuCommands, openCommandList, placeMenu, reviewNextQueue, searchCommands,
 } from '../../src/renderer/commands/index.js';
 import { regionPreviewRows } from '../../src/renderer/workbench/core/region-preview.js';
+import { formatShortcutForPlatform, paletteTriggerShortcutLabel } from '../../src/shared/platform-ui.js';
 
 function workbench(overrides = {}) {
   return {
@@ -34,6 +35,22 @@ function key(key, options = {}) {
 }
 
 const choice = (items, id) => items.find(item => item.id === id);
+
+test('Windows 显示 Ctrl 快捷键，缺省和 macOS 保留原文案', () => {
+  assert.equal(paletteTriggerShortcutLabel('win32'), 'Ctrl+K');
+  assert.equal(paletteTriggerShortcutLabel('darwin'), '⌘ K');
+  for (const [id, mac, windows] of [
+    ['draft.save', '⌘S', 'Ctrl+S'], ['project.saveAs', '⌘⇧S', 'Ctrl+Shift+S'],
+    ['draft.undo', '⌘Z', 'Ctrl+Z'], ['draft.redo', '⌘⇧Z', 'Ctrl+Y'], ['command.open', '⌘K', 'Ctrl+K'],
+  ]) {
+    assert.equal(commandState(id, workbench()).shortcut, mac + ' / ' + windows);
+    assert.equal(commandState(id, workbench({ platform: 'darwin' })).shortcut, mac + ' / ' + windows);
+    assert.equal(commandState(id, workbench({ platform: 'win32' })).shortcut, windows);
+  }
+  for (const label of ['F2', 'Enter', 'Esc', '当前', '双击']) {
+    assert.equal(formatShortcutForPlatform(label, 'win32'), label);
+  }
+});
 
 test('画布右键在空白、区域、单架和多选中提供两种模式并标注当前模式', () => {
   const context = workbench({ mode: 'pan' });

@@ -95,7 +95,7 @@
   <header class="hero">
     <div class="wrap">
       <h1>STCM 地图标注用户手册</h1>
-      <p>适用版本 1.0.10 · 本机离线使用</p>
+      <p>适用版本 1.0.11 · 本机离线使用</p>
       <div class="search" role="search" aria-label="手册搜索">
         <label for="manual-search">搜索功能、快捷键或常见问题</label>
         <div class="search-controls">
@@ -111,6 +111,7 @@
       <h2>目录</h2>
       <ul>
         <li><a href="#start">快速上手</a></li>
+        <li><a href="#windows-and-transfer">Windows 安装与双端换机</a></li>
         <li><a href="#projects">项目工作台</a></li>
         <li><a href="#basemaps">底图、显示与比例尺寸</a></li>
         <li><a href="#toolbar">地图工具栏</a></li>
@@ -135,6 +136,23 @@
           <li>按 <kbd>⌘S</kbd> 或 <kbd>Ctrl+S</kbd> 保存当前编辑。用顶部<strong>导出</strong>菜单取得成果，或在侧栏的<strong>工具</strong>中制作项目备份。</li>
         </ol>
         <p>点击桌面端右上角<strong>用户手册</strong>可再次打开本页。点击<strong>版本号</strong>可查看更新记录、打开用户手册，以及复制或打开项目 GitHub 地址。</p>
+      </section>
+      <section class="chapter" id="windows-and-transfer" data-search>
+        <h2>Windows 安装、离线运行与双端换机</h2>
+        <h3>离线安装与覆盖升级</h3>
+        <ol>
+          <li>从可信发布渠道取得 Windows x64 的 <code>Setup.exe</code>，核对目标版本。可在安装包目录用 PowerShell 执行 <code>Get-FileHash -Algorithm SHA256 .\Setup.exe</code>，并与发行方提供的 SHA-256 核对。</li>
+          <li>覆盖升级前先保存编辑，通过<strong>备份项目…</strong>制作校验通过的备份，再正常退出旧版。首次安装可直接运行已核验的 <code>Setup.exe</code>。</li>
+          <li>双击新版 <code>Setup.exe</code> 离线安装。启动地图标注后，在标题栏核对版本。覆盖升级后，从最近项目打开已有文件，检查楼层和标注。工作台、编辑、导出和本机用户手册均可离线使用。</li>
+        </ol>
+        <h3>Microsoft Defender SmartScreen 提示</h3>
+        <p>未签名的安装包可能显示“Windows 已保护你的电脑”。只有确认来源可信、SHA-256 一致且单位安全策略允许时，才在该提示中点击<strong>更多信息</strong>，再点击<strong>仍要运行</strong>。如果校验不一致或系统策略阻止安装，请联系管理员核对安装包。</p>
+        <h3>macOS 与 Windows 双向离线换机</h3>
+        <ol>
+          <li>在原电脑保存编辑，从侧栏<strong>工具</strong>选择<strong>备份项目…</strong>，等待完整性和外键校验通过。保留原项目和备份。</li>
+          <li>将备份的 <code>.mapproject</code> 通过 U盘等离线介质拷贝到目标电脑的本地磁盘。在地图标注工作台点击<strong>打开项目</strong>，核对各楼层底图、书架、区域和已发布版本的冻结节点 CSV，然后继续编辑并保存。</li>
+          <li>换回原电脑时，在当前电脑重新制作通过校验的备份，拷贝到原电脑后打开核对。两个方向均使用同一流程。可先给副本选用新文件名，便于保留原备份。</li>
+        </ol>
       </section>
       <section class="chapter" id="projects" data-search>
         <h2>地图标注工作台</h2>
@@ -301,21 +319,22 @@
       </section>
       <section class="chapter" id="shortcuts" data-search>
         <h2>快捷键</h2>
+        <p>Windows 版的搜索入口和命令面板会自动显示对应的 <kbd>Ctrl</kbd> 快捷键。macOS 使用 <kbd>⌘</kbd>，其中 <kbd>⇧</kbd> 表示 Shift。</p>
         <div class="table-scroll">
           <table>
-            <thead><tr><th scope="col">按键</th><th scope="col">动作</th></tr></thead>
+            <thead><tr><th scope="col">动作</th><th scope="col">macOS</th><th scope="col">Windows</th></tr></thead>
             <tbody>
-              <tr><td><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd></td><td>搜索命令、书架编号或业务编号。</td></tr>
-              <tr><td><kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd></td><td>保存当前编辑。</td></tr>
-              <tr><td><kbd>⌘⇧S</kbd> / <kbd>Ctrl+Shift+S</kbd></td><td>另存为新项目并切换到副本。</td></tr>
-              <tr><td><kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></td><td>撤销。</td></tr>
-              <tr><td><kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>重做。</td></tr>
-              <tr><td><kbd>F2</kbd></td><td>打开单架的编辑四角。</td></tr>
-              <tr><td><kbd>Enter</kbd></td><td>在画布选中单架时确认复核并定位下一件。</td></tr>
-              <tr><td><kbd>Shift+F10</kbd></td><td>打开当前聚焦行的上下文菜单。</td></tr>
-              <tr><td><kbd>Esc</kbd></td><td>关闭菜单、退出活动编辑或清除选择，视当前焦点而定。</td></tr>
-              <tr><td><kbd>空格</kbd>＋拖动</td><td>按住空格在地图画布上临时平移。</td></tr>
-              <tr><td><kbd>Alt</kbd> / <kbd>⌥</kbd>＋拖动</td><td>编辑四角时临时暂停吸附。</td></tr>
+              <tr><th scope="row">搜索命令、书架编号或业务编号</th><td><kbd>⌘K</kbd></td><td><kbd>Ctrl+K</kbd></td></tr>
+              <tr><th scope="row">保存当前编辑</th><td><kbd>⌘S</kbd></td><td><kbd>Ctrl+S</kbd></td></tr>
+              <tr><th scope="row">另存为新项目并切换到副本</th><td><kbd>⌘⇧S</kbd></td><td><kbd>Ctrl+Shift+S</kbd></td></tr>
+              <tr><th scope="row">撤销</th><td><kbd>⌘Z</kbd></td><td><kbd>Ctrl+Z</kbd></td></tr>
+              <tr><th scope="row">重做</th><td><kbd>⌘⇧Z</kbd></td><td><kbd>Ctrl+Y</kbd></td></tr>
+              <tr><th scope="row">打开单架的编辑四角</th><td colspan="2"><kbd>F2</kbd></td></tr>
+              <tr><th scope="row">在画布选中单架时确认复核并定位下一件</th><td colspan="2"><kbd>Enter</kbd></td></tr>
+              <tr><th scope="row">打开当前聚焦行的上下文菜单</th><td colspan="2"><kbd>Shift+F10</kbd></td></tr>
+              <tr><th scope="row">按焦点关闭菜单、退出编辑或清除选择</th><td colspan="2"><kbd>Esc</kbd></td></tr>
+              <tr><th scope="row">在地图画布上临时平移</th><td colspan="2"><kbd>空格</kbd>＋拖动</td></tr>
+              <tr><th scope="row">编辑四角时临时暂停吸附</th><td><kbd>⌥</kbd>＋拖动</td><td><kbd>Alt</kbd>＋拖动</td></tr>
             </tbody>
           </table>
         </div>
@@ -327,6 +346,9 @@
         <article data-search><h3>创建项目时提示同名文件已存在怎么办？</h3><p>修改新项目名称，或在工作台打开该目录中的现有项目。</p></article>
         <article data-search><h3>旧项目或换机备份如何打开？</h3><p>从工作台选择<strong>打开项目</strong>，选中旧的 <code>.mapproject</code> 或校验通过的备份。正常可写打开时，历史地图会自动进入可编辑状态。</p></article>
         <article data-search><h3>另存为与备份项目有什么区别？</h3><p><strong>另存为…</strong>生成项目副本并切换窗口，后续编辑写入副本。<strong>备份项目…</strong>生成备份文件，当前窗口继续编辑原项目。</p></article>
+        <article data-search><h3>向 U盘（exFAT / FAT32）备份或导出时需要注意什么？</h3><p>检查剩余容量并选一个新文件名。FAT32 单个文件需小于 4 GiB。等待备份校验或导出完成后再退出 U盘。若当前介质无法安全新建文件，可先保存到本机磁盘，核对成果后再拷贝。</p></article>
+        <article data-search><h3>导出 CSV 时提示文件正被 WPS 或 Excel 占用怎么办？</h3><p>在 WPS 或 Excel 中关闭目标 CSV，再回到应用重试覆盖。仍被占用时，可选择新文件名或保存到本机其他目录。</p></article>
+        <article data-search><h3>为什么在部分网络共享盘或特殊介质上无法从最近项目删除磁盘文件？</h3><p>存储介质有时无法提供可核对的文件身份，应用会保留磁盘文件。可取消勾选<strong>同时删除本地项目文件（不可恢复）</strong>，仅移除最近项目记录。</p></article>
         <article data-search><h3>如何给靠墙单面书架排业务编号？</h3><p>按实际使用的一面选择仅 A 面或仅 B 面。在右侧<strong>区域</strong>页签选择<strong>业务编号…</strong>并核对排号预览，每架单面书架占用一个业务架号。</p></article>
         <article data-search><h3>为什么书架清单显示 9 位业务编号而完整编号是 12 位？</h3><p>前 9 位定位一个有效面，后 3 位定位该面的一列。清单显示 A 面或唯一有效面的编号。四角详情会列出各有效面的列号范围。</p></article>
         <article data-search><h3>如何查看底图的比例尺寸？</h3><p>点击状态栏坐标值或画布右下角比例尺。<strong>比例尺寸与坐标关系</strong>可核对每格物理尺寸、地图实际长宽和屏幕像素对应的尺寸。</p></article>

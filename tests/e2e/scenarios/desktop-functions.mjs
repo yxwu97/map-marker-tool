@@ -819,12 +819,32 @@ function correctionDriver(window) {
   return { js, withApp, wait, click, clickText, mouse, center };
 }
 
+async function checkWorkbenchPlatform(ui) {
+  const result = await ui.js(() => {
+    const titlebar = document.querySelector('#titlebar');
+    const { width, height } = titlebar.getBoundingClientRect();
+    const { paddingLeft, paddingRight } = getComputedStyle(titlebar);
+    return { exposed: window.mapMarker.platform, root: document.documentElement.dataset.platform,
+      shortcut: document.querySelector('#palette-trigger kbd').textContent, width, height, paddingLeft, paddingRight };
+  });
+  assert.equal(result.exposed, process.platform);
+  assert.equal(result.root, process.platform);
+  assert.equal(result.shortcut, process.platform === 'darwin' ? '⌘ K' : 'Ctrl+K');
+  if (process.platform === 'darwin') {
+    assert.deepEqual([result.width, result.height, result.paddingLeft, result.paddingRight], [1440, 40, '120px', '150px']);
+  } else if (process.platform === 'win32') {
+    assert.equal(result.paddingLeft, '16px');
+    assert.ok(Number.parseFloat(result.paddingRight) >= 156);
+  }
+  return result;
+}
+
 async function checkVersionAndManual(ui, BrowserWindow, folder, opened, copied) {
   assert.equal(await ui.js(() => document.querySelector('#copyright-notice').textContent), '远望谷（宁波）文化科技有限公司');
   await ui.click('#app-version');
-  await ui.wait('关于与版本记录', () => document.querySelectorAll('.version-history li').length === 11);
-  assert.deepEqual(await ui.js(() => [...document.querySelectorAll('.version-history strong')].map(row => row.textContent)),
-    Array.from({ length: 11 }, (_, index) => '1.0.' + (10 - index)));
+  await ui.wait('关于与版本记录', () => document.querySelectorAll('.version-history li').length === 12);
+  const versions = await ui.js(() => [...document.querySelectorAll('.version-history strong')].map(row => row.textContent));
+  assert.deepEqual(versions, Array.from({ length: 12 }, (_, index) => '1.0.' + (11 - index)));
   await ui.clickText('复制地址');
   await ui.wait('复制项目地址', () => document.querySelector('.version-repo [role=status]').textContent.includes('已复制'));
   assert.equal(copied.at(-1), 'https://github.com/yxwu97/map-marker-tool');
@@ -834,6 +854,15 @@ async function checkVersionAndManual(ui, BrowserWindow, folder, opened, copied) 
   for (let attempt = 0; attempt < 100 && !opened.length; attempt++) await delay(20);
   assert.deepEqual(opened, [target]);
   assert.deepEqual(await readFile(target), await readFile(new URL('../../../docs/user-manual.html', import.meta.url)));
+  const snapshot = await checkManualSearch(BrowserWindow, target);
+  const failure = await ui.js(() => window.mapMarker.app.openUserManual());
+  assert.deepEqual(opened, [target, target]);
+  assert.equal(failure.code, 'IO_ERROR');
+  assert.match(failure.message, /默认浏览器/);
+  return { versions, search: snapshot, openFailure: failure.code };
+}
+
+async function checkManualSearch(BrowserWindow, target) {
   const manual = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
   try {
     await manual.loadFile(target);
@@ -841,16 +870,19 @@ async function checkVersionAndManual(ui, BrowserWindow, folder, opened, copied) 
       const input = document.querySelector('#manual-search');
       if (!input) return null;
       const count = document.querySelectorAll('#faq article').length;
-      const searches = ['保存目录', '业务编号', '单面书架', '另存为', '比例尺寸'].map(term => {
+      const searches = ['保存目录', '业务编号', '单面书架', '另存为', '比例尺寸',
+        'Windows', 'SmartScreen', 'U盘', '占用', '换机'].map(term => {
         input.value = term;
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        return { marked: document.querySelectorAll('mark').length,
+        return { term, marked: document.querySelectorAll('mark').length,
           hidden: document.querySelectorAll('[data-search][hidden]').length };
       });
-      return { count, searches, version: document.body.innerText.includes('1.0.10') };
+      return { count, searches, version: document.querySelector('.hero p')?.textContent };
     })()`);
-    assert.ok(snapshot.count >= 13 && snapshot.version);
-    assert.ok(snapshot.searches.every(result => result.marked > 0 && result.hidden > 0));
+    assert.ok(snapshot.count >= 16);
+    assert.match(snapshot.version, /适用版本 1\.0\.11/);
+    for (const { term, marked, hidden } of snapshot.searches) assert.ok(marked > 0 && hidden > 0, term);
+    return snapshot;
   } finally { manual.destroy(); }
 }
 
@@ -1053,7 +1085,7 @@ async function runCorrectionScenario() {
   const openPath = shell.openPath;
   const openExternal = shell.openExternal;
   const writeText = clipboard.writeText;
-  shell.openPath = async path => { opened.push(path); return ''; };
+  shell.openPath = async path => { opened.push(path); return opened.length === 1 ? '' : 'No default browser'; };
   shell.openExternal = async url => { external.push(url); };
   clipboard.writeText = text => copied.push(text);
   const desktop = await startDesktop({ show: false });
@@ -1062,12 +1094,13 @@ async function runCorrectionScenario() {
     const hubUI = correctionDriver(hub);
     await hubUI.wait('工作台', () => Boolean(document.querySelector('#new-project')));
     await verifyCompanyLink(hubUI, external, 1);
-    await checkVersionAndManual(hubUI, BrowserWindow, folder, opened, copied);
+    const manual = await checkVersionAndManual(hubUI, BrowserWindow, folder, opened, copied);
     await desktop.openLocalFile(projectPath);
     const window = BrowserWindow.getAllWindows().find(window => window !== hub);
     assert.ok(window);
     const ui = correctionDriver(window);
     await ui.wait('地图工具栏', () => !document.querySelector('#canvas-tools').hidden);
+    const platform = await checkWorkbenchPlatform(ui);
     await verifyCompanyLink(ui, external, 2);
     await checkScaleRelation(ui);
     const buttons = await checkIconToolbar(ui);
@@ -1076,8 +1109,9 @@ async function runCorrectionScenario() {
     const calibration = await checkLiveCalibration(ui, ids);
     await writeFile(join(folder, '书架坐标校准.png'), (await window.capturePage()).toPNG());
     const business = await checkRegionalBusinessNumbering(ui);
-    await writeFile(join(folder, 'capture.json'), JSON.stringify({ buttons, calibration, business, external }, null, 2) + '\n');
-    console.log('Electron PASS：四角折叠、工具图标、浮动校准、官网跳转、比例尺寸、十一条版本与离线手册、区域赋码与业务编号定位。');
+    await writeFile(join(folder, 'capture.json'),
+      JSON.stringify({ buttons, calibration, business, external, manual, platform }, null, 2) + '\n');
+    console.log('Electron PASS：平台快捷键与标题栏、十二条版本记录、离线手册搜索与打开错误、工作台功能。');
   } finally {
     shell.openPath = openPath;
     shell.openExternal = openExternal;

@@ -1,4 +1,5 @@
 import { isStructuredShelfBusiness, matchesShelfBusinessQuery } from '../../shared/annotations/business-code.js';
+import { formatShortcutForPlatform } from '../../shared/platform-ui.js';
 
 export const COMMAND_REASONS = Object.freeze({
   noProject: '请先打开或新建项目。',
@@ -228,7 +229,8 @@ function commandStateAt(id, context, supplied, index) {
   let label = definition.label;
   if (id === 'shelf.batchReview' && target.shelfIds.length) label = `确认复核 ${target.shelfIds.length} 架`;
   if (definition.pluralLabel && target.shelfIds.length > 1) label = definition.pluralLabel;
-  return { id, label, enabled: !reason, reason, target, scope: commandScope(context), shortcut: definition.shortcut };
+  const shortcut = formatShortcutForPlatform(definition.shortcut, context.platform);
+  return { id, label, enabled: !reason, reason, target, scope: commandScope(context), shortcut };
 }
 
 export function commandState(id, context, target = {}) {

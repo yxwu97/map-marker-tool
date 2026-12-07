@@ -5,6 +5,9 @@ const jobChannel = 'map-marker:job';
 const closeChannel = 'map-marker:close-requested';
 const versionArgument = '--map-marker-app-version=';
 const appVersion = process.argv.findLast(value => value.startsWith(versionArgument))?.slice(versionArgument.length);
+const platformArgument = '--map-marker-platform=';
+const platform = process.argv.findLast(value => value.startsWith(platformArgument))?.slice(platformArgument.length)
+  ?? process.platform;
 
 const call = method => (params = {}) => ipcRenderer.invoke(requestChannel, method, params);
 const namespace = (group, keys) => Object.fromEntries(keys.map(name => [name, call(group + '.' + name)]));
@@ -27,6 +30,7 @@ function onCloseRequested(listener) {
 
 contextBridge.exposeInMainWorld('mapMarker', {
   appVersion,
+  platform,
   files: namespace('files', ['pick', 'release', 'reveal']),
   project: namespace('project', [
     'create', 'open', 'openRecent', 'revealRecent', 'removeRecent', 'current', 'recent', 'close', 'backup', 'saveAs',

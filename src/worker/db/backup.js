@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
-import {
-  chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync,
-  realpathSync, renameSync, rmSync, statSync,
-} from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import * as sqlite from 'node:sqlite';
+import { commitExclusiveNewFileSync, hasReliableFileIdentity, renameSyncWithRetry, sameFilePath,
+  sameReliableFile, validateWindowsPathBudget } from '../../main/win-fs.js';
 import { AppError, ERROR_CODES } from '../../shared/contracts/index.js';
 import { inspectProjectIdentity, mapDatabaseError, openExistingDb, withTransaction } from './connection.js';
 import { SCHEMA_VERSION } from './schema.js';
@@ -48,33 +47,35 @@ export function checkIntegrity(db) {
   return { integrityCheck: integrityCheck[0], foreignKeyCheck };
 }
 
-function checkTarget(source, target, replace, observed) {
-  const sourceIdentity = statSync(source, { bigint: true });
-  const normalizedTarget = join(realpathSync(dirname(target)), basename(target));
-  if (realpathSync(source) === normalizedTarget) {
+function checkTarget(source, target, replace, observed, { platform, fsImpl }) {
+  const { statSync: stat = statSync, lstatSync: lstat = lstatSync, realpathSync: realpath = realpathSync } = fsImpl ?? {};
+  const sourceIdentity = stat(source, { bigint: true });
+  const normalizedTarget = join(realpath(dirname(target)), basename(target));
+  if (sameFilePath(realpath(source), normalizedTarget, platform)) {
     throw new AppError(ERROR_CODES.FILE_DENIED, '备份目标必须与源项目文件不同。');
   }
   let targetEntry;
   try {
-    targetEntry = lstatSync(target, { bigint: true });
+    targetEntry = lstat(target, { bigint: true });
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
   const changed = '选择后备份目标已变化，请重新确认保存位置。';
   if (!targetEntry) {
     if (observed) throw new AppError(ERROR_CODES.FILE_DENIED, changed);
-    return;
+    return null;
   }
   if (observed !== undefined && (!observed || targetEntry.dev !== observed.dev || targetEntry.ino !== observed.ino ||
       targetEntry.size !== observed.size || targetEntry.mtimeNs !== observed.mtime)) {
     throw new AppError(ERROR_CODES.FILE_DENIED, changed);
   }
-  if (sourceIdentity.dev === targetEntry.dev && sourceIdentity.ino === targetEntry.ino) {
+  if (sameReliableFile(sourceIdentity, targetEntry)) {
     throw new AppError(ERROR_CODES.FILE_DENIED, '备份目标与源项目文件指向同一文件。');
   }
   if (!replace || !targetEntry.isFile()) {
     throw new AppError(ERROR_CODES.FILE_DENIED, '备份目标已存在，请选择其他位置。');
   }
+  return { dev: targetEntry.dev, ino: targetEntry.ino, size: targetEntry.size, mtime: targetEntry.mtimeNs };
 }
 
 function syncFile(path) {
@@ -110,12 +111,33 @@ function checkCopy(path, expected, schemaVersion) {
   }
 }
 
+async function copyDatabase(db, path, method) {
+  if (method === 'backup') {
+    if (typeof sqlite.backup !== 'function') {
+      throw new AppError(ERROR_CODES.IO_ERROR, '当前运行时缺少 SQLite 备份接口。');
+    }
+    await sqlite.backup(db, path);
+  } else {
+    db.prepare('VACUUM INTO ?').run(path);
+  }
+}
+
+async function commitCopy(source, target, temporaryPath, replace, observed, options) {
+  const verifyTarget = () => checkTarget(source, target, replace, observed, options);
+  if (replace) {
+    await renameSyncWithRetry(temporaryPath, target, { ...options, beforeAttempt: verifyTarget });
+    return;
+  }
+  verifyTarget();
+  return commitExclusiveNewFileSync(temporaryPath, target, options);
+}
+
 /**
  * The caller holds its project queue until backup returns. The queue fixes the
  * selected commit boundary while SQLite is writing its consistent copy.
  */
 export async function backupProject(db, filename, {
-  method = 'auto', replace = false, observed, schemaVersion = SCHEMA_VERSION, projectName,
+  method = 'auto', replace = false, observed, schemaVersion = SCHEMA_VERSION, projectName, ...options
 } = {}) {
   if (!['auto', 'backup', 'vacuum'].includes(method)) {
     throw new AppError(ERROR_CODES.INVALID_ARGUMENT, '备份方式无效。');
@@ -127,22 +149,16 @@ export async function backupProject(db, filename, {
     throw new AppError(ERROR_CODES.INVALID_ARGUMENT, '请输入另存项目的名称。');
   }
   const target = resolve(filename);
+  validateWindowsPathBudget(target, { tempSuffixLength: 48, platform: options.platform });
   const source = db.location();
   const selectedMethod = method === 'auto' ? (typeof sqlite.backup === 'function' ? 'backup' : 'vacuum') : method;
   let temporaryDirectory;
   try {
-    checkTarget(source, target, replace, observed);
+    const initial = checkTarget(source, target, replace, observed, options);
     const expected = projectStateSummary(db, schemaVersion);
     temporaryDirectory = mkdtempSync(join(dirname(target), '.mapproject-backup-'));
     const temporaryPath = join(temporaryDirectory, 'verified.mapproject');
-    if (selectedMethod === 'backup') {
-      if (typeof sqlite.backup !== 'function') {
-        throw new AppError(ERROR_CODES.IO_ERROR, '当前运行时缺少 SQLite 备份接口。');
-      }
-      await sqlite.backup(db, temporaryPath);
-    } else {
-      db.prepare('VACUUM INTO ?').run(temporaryPath);
-    }
+    await copyDatabase(db, temporaryPath, selectedMethod);
     if (projectName !== undefined) {
       expected.project.name = projectName.trim();
       renameProject(temporaryPath, expected.project.name, schemaVersion);
@@ -150,12 +166,11 @@ export async function backupProject(db, filename, {
     const checks = checkCopy(temporaryPath, expected, schemaVersion);
     chmodSync(temporaryPath, 0o600);
     syncFile(temporaryPath);
-    const identity = projectName === undefined ? null : statSync(temporaryPath, { bigint: true });
-    checkTarget(source, target, replace, observed);
-    if (replace) renameSync(temporaryPath, target);
-    else linkSync(temporaryPath, target);
+    const committed = await commitCopy(source, target, temporaryPath, replace, observed ?? initial, options);
+    const stat = options.fsImpl?.statSync ?? statSync;
+    const identity = projectName === undefined ? null : committed ?? stat(target, { bigint: true });
     return { path: target, method: selectedMethod, ...checks, summary: expected,
-      ...(identity?.ino ? { fileKey: `file:${identity.dev}:${identity.ino}` } : {}) };
+      ...(hasReliableFileIdentity(identity) ? { fileKey: `file:${identity.dev}:${identity.ino}` } : {}) };
   } catch (error) {
     throw mapDatabaseError(error);
   } finally {

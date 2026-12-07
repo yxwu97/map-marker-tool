@@ -18,6 +18,7 @@ export function createProjectHost(fork, emit) {
     onExit() {
       if (!binding) return;
       binding.workerId = null;
+      if (binding.closing) return;
       for (const [jobId, scope] of jobs) {
         emit({
           ...scope, type: 'event', event: 'job.result', sessionId: binding.publicId,
@@ -47,11 +48,11 @@ export function createProjectHost(fork, emit) {
       if (initialFileKey && !connectedFile.keys.includes(initialFileKey)) {
         throw fileDenied('原项目文件已替换，请关闭窗口后重新打开。');
       }
-      if (binding !== value) throw workerUnavailable();
+      if (binding !== value || value.closing) throw workerUnavailable();
       const reply = await client.request('project.open', {
         path: value.path, readOnly: value.info.readOnly,
       }, randomUUID());
-      if (binding !== value) throw workerUnavailable();
+      if (binding !== value || value.closing) throw workerUnavailable();
       if (reply.project.id !== value.info.project.id) {
         await client.request('project.close', { sessionId: reply.sessionId }, randomUUID()).catch(() => {});
         throw fileDenied('原项目内容已替换，请重新打开。');
@@ -65,6 +66,7 @@ export function createProjectHost(fork, emit) {
 
   async function attach(method, file, params, requestId) {
     if (closing) await closing;
+    if (binding?.closing) await detach();
     const reply = await client.request(method, { ...params, path: file.path }, requestId);
     let actual;
     try {
@@ -83,10 +85,11 @@ export function createProjectHost(fork, emit) {
 
   async function send(method, params, requestId = randomUUID()) {
     const value = requireBinding(params.sessionId);
+    if (value.closing) throw workerUnavailable();
     await connect(value);
-    if (binding !== value || !value.workerId) throw workerUnavailable();
+    if (binding !== value || value.closing || !value.workerId) throw workerUnavailable();
     const result = await client.request(method, { ...params, sessionId: value.workerId }, requestId);
-    if (binding !== value) throw workerUnavailable();
+    if (binding !== value || value.closing) throw workerUnavailable();
     if (result?.jobId && ['map.prepareImport', 'map.prepareReplace', 'version.preparePublish',
       'tools.prepareAlignment', 'tools.prepareRecognition', 'legacy.prepare'].includes(method)) {
       const { mapId, versionId, expectedRevision: revision } = params;
@@ -107,16 +110,18 @@ export function createProjectHost(fork, emit) {
   function detach() {
     if (closing) return closing;
     const previous = binding;
-    binding = null;
+    if (previous) previous.closing = true;
     jobs.clear();
     closing = Promise.resolve().then(async () => {
       try {
         if (previous?.workerId) await client.request('project.close', { sessionId: previous.workerId }, randomUUID());
       } catch {
-        // A failed worker has already closed this project's connection.
+        // The exit wait below still confirms that a failed worker released its handles.
       } finally {
-        client.stop();
+        if (previous) previous.workerId = null;
+        await client.stop();
       }
+      binding = null;
       return { closed: true };
     }).finally(() => { closing = null; });
     return closing;

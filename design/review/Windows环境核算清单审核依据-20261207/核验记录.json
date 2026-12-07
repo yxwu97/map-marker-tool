@@ -1,0 +1,53 @@
+{
+  "dispatcher": "/root",
+  "agent": "/root/winreview",
+  "role": "ewan-plan-reviewer",
+  "submission": "winreview-20261207-01",
+  "subject_sha256": "cba7f8f2a7f29f62539ec06451c946579934ed5f75596e76e282478fe6c7935b",
+  "verdict": "fail",
+  "issues": [
+    "WR1",
+    "WR2",
+    "WR3",
+    "WR4",
+    "WR5",
+    "WR6"
+  ],
+  "structure": {
+    "plan": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool/design/地图标注桌面版Windows环境核算清单.md",
+    "shape": "document",
+    "repo": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool",
+    "stats": {
+      "lines": 120,
+      "headings": 14,
+      "stages": 0,
+      "tasks": 6,
+      "acceptance_items": 0
+    },
+    "errors": [],
+    "warnings": [
+      {
+        "code": "W003",
+        "message": "6/6 个任务没有编号，无法与验收项做可追溯映射",
+        "line": 88,
+        "hint": "给每个任务加 ID（如 M2-3），并在验收矩阵里引用"
+      },
+      {
+        "code": "W008",
+        "message": "2 处 Windows 盘符路径残留，确认是否为待改项",
+        "line": 39
+      }
+    ]
+  },
+  "structure_command": [
+    "/Users/ewanwu/.local/share/bidtravel-tools/python/cpython-3.11-macos-aarch64-none/bin/python3",
+    "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+    "design/地图标注桌面版Windows环境核算清单.md",
+    "--repo",
+    ".",
+    "--json"
+  ],
+  "structure_returncode": 0,
+  "started": "2026-12-07T13:03:01.130005+08:00",
+  "finished": "2026-12-07T13:03:01.149214+08:00"
+}
