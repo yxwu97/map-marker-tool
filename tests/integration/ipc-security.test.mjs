@@ -20,10 +20,21 @@ test('传输边界拒绝渲染器磁盘路径、非有限数值和通用二进�
     code: 'FILE_DENIED',
   });
   assert.throws(() => validateRequest('project.backup', { observed: null }), { code: 'FILE_DENIED' });
+  assert.throws(() => validateRequest('project.saveAs', { sessionId: 'session', token: 'token', path: '/tmp/其他.mapproject' }),
+    { code: 'FILE_DENIED' });
+  assert.throws(() => validateRequest('project.saveAs', { sessionId: 'session' }), { code: 'INVALID_ARGUMENT' });
   assert.throws(() => validateRequest('tools.updateCalibration', { offsetM: { x: Infinity, y: 0 } }), {
     code: 'INVALID_ARGUMENT',
   });
   assert.throws(() => validateRequest('map.list', { bytes: new Uint8Array(1) }), { code: 'INVALID_ARGUMENT' });
+  for (const method of ['project.create', 'project.removeRecent', 'project.revealRecent', 'preferences.pickProjectDir']) {
+    assert.throws(() => validateRequest(method, { recentId: 'known', name: '测试', path: '/tmp/外部.mapproject' }),
+      { code: 'FILE_DENIED' });
+  }
+  assert.throws(() => validateRequest('project.removeRecent', { recentId: 'known', deleteFile: 1 }),
+    { code: 'INVALID_ARGUMENT' });
+  assert.throws(() => validateRequest('preferences.setUi', { cornerPointsCollapsed: 'true' }),
+    { code: 'INVALID_ARGUMENT' });
 });
 
 test('原子输出保留意外出现的目标文件', async () => {
@@ -61,14 +72,16 @@ function stcmFixture() {
 async function exerciseElectron({
   assert, app, BrowserWindow, utilityProcess, randomUUID, desktopFactory, registerAppScheme,
   workbenchUrl, preloadPath, utilityPath, fixtureRoot, projectPath, backupPath, mapPath, pngPath,
-  preferencesPath, copyFile, readFile,
+  failedCopyPath, preferencesPath, copyFile, readFile,
 }) {
   let desktop;
   let droppedRequest = null;
   let lostReply;
   let workerStarts = 0;
+  let deferOpen;
+  let failNextCopyOpen = false;
   const openSelections = [mapPath, projectPath, backupPath];
-  const saveSelections = [projectPath, pngPath];
+  const saveSelections = [projectPath, pngPath, projectPath, failedCopyPath];
   const nativeDialog = {
     async showOpenDialog() {
       const path = openSelections.shift();
@@ -97,6 +110,16 @@ async function exerciseElectron({
         });
       },
       postMessage(message) {
+        if (failNextCopyOpen && message.method === 'project.open') {
+          failNextCopyOpen = false;
+          child.postMessage({ ...message, params: { ...message.params, path: message.params.path + '-missing' } });
+          return;
+        }
+        if (deferOpen && message.method === 'project.open') {
+          deferOpen(() => child.postMessage(message));
+          deferOpen = undefined;
+          return;
+        }
         if (droppedRequest === true && message.method === 'draft.apply') droppedRequest = message.requestId;
         child.postMessage(message);
       },
@@ -115,6 +138,24 @@ async function exerciseElectron({
     assert.equal(result.ok, true, JSON.stringify(result));
     return result.value;
   };
+
+  async function checkSaveAsFailure(window, scope, shelfId) {
+    const saveAs = async () => {
+      const { token } = await valueOf(invoke(window, 'files.pick', { purpose: 'project-save-as' }));
+      return invoke(window, 'project.saveAs', { sessionId: scope.sessionId, token });
+    };
+    assert.equal((await saveAs()).code, 'FILE_DENIED');
+    failNextCopyOpen = true;
+    assert.equal((await saveAs()).code, 'IO_ERROR');
+    assert.equal(failNextCopyOpen, false);
+    assert.equal((await valueOf(invoke(window, 'project.current'))).sessionId, scope.sessionId);
+    const saved = await valueOf(invoke(window, 'draft.apply', {
+      ...scope, expectedRevision: 1, mutationId: randomUUID(), kind: 'shelf.updateBusiness',
+      shelfId, businessCode: '失败恢复后保存',
+    }));
+    assert.equal(saved.revision, 2);
+    assert.equal((await valueOf(invoke(window, 'map.getVersion', scope))).snapshot.shelves[0].businessCode, '失败恢复后保存');
+  }
 
   registerAppScheme();
   await app.whenReady();
@@ -214,17 +255,26 @@ async function exerciseElectron({
     assert.equal(saved.byteLength, png.length);
     assert.equal(png.readUInt32BE(16), 48);
     assert.equal(png.readUInt32BE(20), 64);
+    await checkSaveAsFailure(window, scope, version.snapshot.shelves[0].id);
 
     const hub = await desktop.openHub();
     assert.notEqual(hub, window);
     const sameFile = await valueOf(invoke(hub, 'files.pick', { purpose: 'project-open' }));
     assert.deepEqual(await valueOf(invoke(hub, 'project.open', sameFile)), { reused: true });
     await assert.rejects(readFile(backupPath), { code: 'ENOENT' });
+    const currentRecent = (await valueOf(invoke(window, 'project.recent')))[0];
+    const deleteArgs = { recentId: currentRecent.recentId, deleteFile: true };
+    assert.equal((await invoke(hub, 'project.removeRecent', deleteArgs)).code, 'FILE_DENIED');
     await valueOf(invoke(window, 'project.close', { sessionId }));
     await copyFile(projectPath, backupPath);
-    await valueOf(invoke(window, 'project.openRecent', {
-      recentId: (await valueOf(invoke(window, 'project.recent')))[0].recentId,
-    }));
+    const workerWaiting = new Promise(resolve => { deferOpen = resolve; });
+    const opening = invoke(window, 'project.openRecent', { recentId: currentRecent.recentId });
+    const resumeOpen = await workerWaiting;
+    const deleting = invoke(hub, 'project.removeRecent', deleteArgs);
+    resumeOpen();
+    await valueOf(opening);
+    assert.equal((await deleting).code, 'FILE_DENIED');
+    assert.ok((await readFile(projectPath)).length);
     const newFile = await valueOf(invoke(hub, 'files.pick', { purpose: 'project-open' }));
     const backup = await valueOf(invoke(hub, 'project.open', newFile));
     assert.equal(backup.project.id, project.project.id);
@@ -245,6 +295,7 @@ test('Electron 沙箱校验授权、中文路径、PNG 原子落盘及异常退�
     const backupPath = join(directory, '项目 副本.mapproject');
     const mapPath = join(directory, '楼层 栅格.stcm');
     const pngPath = join(directory, '楼层 成果.png');
+    const failedCopyPath = join(directory, '另存 验证副本.mapproject');
     const entry = join(directory, 'electron-test.mjs');
     await Promise.all([mkdir(workbench, { recursive: true }), mkdir(userData)]);
     await Promise.all([
@@ -252,7 +303,7 @@ test('Electron 沙箱校验授权、中文路径、PNG 原子落盘及异常退�
       writeFile(mapPath, stcmFixture()),
     ]);
     const inputs = {
-      fixtureRoot: source, projectPath, backupPath, mapPath, pngPath,
+      fixtureRoot: source, projectPath, backupPath, mapPath, pngPath, failedCopyPath,
       userData, preferencesPath: join(userData, 'workspace-preferences.json'),
       utilityPath: fileURLToPath(file('../../src/worker/project/utility.js')),
       preloadPath: fileURLToPath(file('../../src/preload/index.cjs')),

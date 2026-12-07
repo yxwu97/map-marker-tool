@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { hitQuad, inMap, polygonError, polygonsOverlap, quadError, twiceArea } from '../../shared/annotations/index.js';
+import {
+  classifyLocalShelfFits, describeShelfBusinessCodes, describeShelfLabels, findBusinessCodeConflicts,
+  findRegionShelfConflicts, hitQuad, inMap, isStructuredShelfBusiness, polygonError, polygonsOverlap, quadError,
+  regionShelfConflictMessage, shelfAsGeometry, snapshotGeometry, twiceArea,
+} from '../../shared/annotations/index.js';
+import { recognitionMethodIds } from '../../shared/annotations/recognition-methods.js';
 import { AppError, ERROR_CODES } from '../../shared/contracts/index.js';
 import { AXIS_CONVENTION, gridToWorld, mapMetrics, readGrid, withRasterDelta } from '../../shared/map/index.js';
 import { evaluateDraftCommand } from './draft-commands.js';
@@ -144,18 +149,36 @@ function rectangleBounds(corners) {
   return { left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) };
 }
 
+function businessCodeIssues(snapshot, map) {
+  const issues = findBusinessCodeConflicts(snapshot.shelves).map(conflict => ({
+    code: 'DUPLICATE_BUSINESS_CODE', severity: 'error', objectId: conflict.shelfIds[1],
+    field: 'businessCode', message: conflict.message,
+  }));
+  const structured = snapshot.shelves.filter(shelf => shelf.lifecycle === 'active' && isStructuredShelfBusiness(shelf));
+  if (!structured.length) return issues;
+  const { regions, shelves } = snapshotGeometry(snapshot);
+  const labels = describeShelfLabels(regions, shelves, map).byShelf;
+  for (const shelf of structured) {
+    const error = labels?.get(shelf.id)?.business.error || describeShelfBusinessCodes(shelf).error;
+    if (error) issues.push({ code: 'INVALID_BUSINESS_CODE', severity: 'error', objectId: shelf.id,
+      field: 'businessCode', message: error });
+  }
+  return issues;
+}
+
 export function geometryIssues(snapshot, parse) {
   const map = mapMetrics(parse);
-  const issues = [];
+  const issues = businessCodeIssues(snapshot, map);
   const regions = new Map(snapshot.regions.map(region => [region.id, region]));
-  const codes = new Map();
+  const validRegions = [];
   const bounds = [];
   for (const region of snapshot.regions) {
     const error = polygonError(region.boundaryGrid, map);
     if (error) issues.push({ code: 'INVALID_REGION', severity: 'error', objectId: region.id, field: 'boundaryGrid', message: error });
+    else validRegions.push(region);
   }
   for (const shelf of snapshot.shelves) {
-    const { id, cornersGrid, regionId, businessCode } = shelf;
+    const { id, cornersGrid, regionId } = shelf;
     const error = quadError(cornersGrid, Math.sign(twiceArea(cornersGrid)), map);
     if (error) issues.push({ code: 'INVALID_CORNERS', severity: 'error', objectId: id, field: 'cornersGrid', message: error });
     if (shelf.lifecycle !== 'active') continue;
@@ -163,17 +186,13 @@ export function geometryIssues(snapshot, parse) {
     if (region && !cornersGrid.every(point => hitQuad(point, region.boundaryGrid))) {
       issues.push({ code: 'OUTSIDE_REGION', severity: 'error', objectId: id, field: 'regionId', message: '书架角点超出所属区域。' });
     }
-    if (businessCode) {
-      const previous = codes.get(businessCode);
-      if (previous) issues.push({
-        code: 'DUPLICATE_BUSINESS_CODE', severity: 'error', objectId: id, field: 'businessCode',
-        message: '业务编号与 ' + previous.displayCode + ' 重复。',
-      });
-      else codes.set(businessCode, shelf);
-    }
     if (!error) bounds.push({ shelf, ...rectangleBounds(cornersGrid) });
   }
 
+  for (const conflict of findRegionShelfConflicts(validRegions, bounds.map(({ shelf }) => shelf))) {
+    issues.push({ code: 'REGION_SHELF_CONFLICT', severity: 'error', objectId: conflict.shelf.id,
+      field: 'cornersGrid', message: regionShelfConflictMessage(conflict) });
+  }
   bounds.sort((a, b) => a.left - b.left);
   const warned = new Set();
   for (const [index, a] of bounds.entries()) {
@@ -193,21 +212,79 @@ export function geometryIssues(snapshot, parse) {
   return issues;
 }
 
+function containingRegion(corners, regions) {
+  let smallest;
+  let area = Infinity;
+  for (const { boundaryGrid } of regions) {
+    const size = Math.abs(twiceArea(boundaryGrid));
+    if (size < area && corners.every(point => hitQuad(point, boundaryGrid))) {
+      smallest = boundaryGrid;
+      area = size;
+    }
+  }
+  return smallest;
+}
+
 function recognitionRange(params, state) {
-  if (params.range === 'all') return {};
+  const methods = typeof params.range === 'string' && Object.hasOwn(recognitionMethodIds, params.range)
+    ? recognitionMethodIds[params.range] : null;
+  if (!methods) throw invalid('请选择全图、区域或选框识别。');
+  const methodId = params.methodId === undefined ? methods[0] : params.methodId;
+  if (!methods.includes(methodId)) throw invalid('当前识别范围不支持所选识别方式。');
+  if (params.range === 'all') return { methodId };
   if (params.range === 'region') {
     const region = state.snapshot.regions.find(item => item.id === params.regionId);
     if (!region) throw invalid('请选择当前地图中的识别区域。');
-    return { regionBoundary: region.boundaryGrid, regionId: region.id };
+    return { regionBoundary: region.boundaryGrid, regionId: region.id, methodId };
   }
-  if (params.range === 'box') {
-    const corners = params.boxCorners;
-    if (!Array.isArray(corners) || corners.length !== 4 || !corners.every(pair) || polygonError(corners, state.parse)) {
-      throw invalid('请在地图范围内框选有效的识别区域。');
+  const corners = params.boxCorners;
+  if (!Array.isArray(corners) || corners.length !== 4 || !corners.every(pair) || polygonError(corners, state.parse)) {
+    throw invalid('请在地图范围内框选有效的识别区域。');
+  }
+  const referenceBoundary = methodId === 'sparse-pairs' ? containingRegion(corners, state.snapshot.regions) : undefined;
+  return { boxCorners: corners, methodId, referenceBoundary };
+}
+
+function recognitionBox(range, { width, height }) {
+  return range.boxCorners ?? range.regionBoundary ?? [
+    [-0.5, height - 0.5], [width - 0.5, height - 0.5], [width - 0.5, -0.5], [-0.5, -0.5],
+  ];
+}
+
+function recognizeEditedCorners(selected, overrides, preview, state) {
+  if (overrides === undefined) return selected;
+  if (!overrides || ![Object.prototype, null].includes(Object.getPrototypeOf(overrides))) {
+    throw invalid('候选节点修改须按已选行编号提交。');
+  }
+  const ids = new Set(selected.map(item => item.id));
+  const keys = Object.keys(overrides);
+  if (keys.some(id => !ids.has(id))) throw invalid('候选节点修改须对应本次选中的结果。');
+  if (!keys.length) return selected;
+  const map = mapMetrics(state.parse);
+  const candidates = selected.map(item => {
+    if (!Object.hasOwn(overrides, item.id)) return item;
+    const corners = overrides[item.id];
+    const winding = Math.sign(twiceArea(item.replacement ?? item.corners));
+    const error = !Array.isArray(corners) || corners.length !== 4 || !Array.from(corners).every(pair)
+      ? '请输入四个有效节点。' : quadError(corners, winding, map);
+    if (error) throw invalid(`候选 ${item.id} 的节点无效。${error}`);
+    return { ...item, corners };
+  });
+  const { shelves } = snapshotGeometry(state.snapshot);
+  const hidden = lifecycle => state.snapshot.shelves.filter(shelf => shelf.lifecycle === lifecycle)
+    .map(shelf => shelfAsGeometry(shelf));
+  const checked = classifyLocalShelfFits({
+    candidates, box: preview.box, shelves, removed: hidden('deleted'), merged: hidden('merged'), map,
+  });
+  for (const [index, item] of checked.entries()) {
+    const prior = selected[index];
+    if (item.status === 'conflict') throw invalid(`候选 ${item.id} 的节点复核未通过。${item.message}`);
+    const sameMatch = prior.status === 'match' && item.status === 'same';
+    if ((!sameMatch && item.status !== prior.status) || item.targetId !== prior.targetId) {
+      throw invalid(`候选 ${item.id} 的匹配目标或状态已变更，请重新调整节点。`);
     }
-    return { boxCorners: corners, methodId: params.methodId };
   }
-  throw invalid('请选择全图、区域或选框识别。');
+  return checked;
 }
 
 export function createToolMethods({ now = () => new Date() } = {}) {
@@ -255,7 +332,7 @@ export function createToolMethods({ now = () => new Date() } = {}) {
         run: ({ compute }) => compute('recognition', {
           ...range, ...state, grid: readGrid(context.assetBytes(row), state.parse),
         }),
-        accept: ({ rows: candidates }, jobId) => {
+        accept: ({ rows: candidates, clipped }, jobId) => {
           const shelves = new Map(state.snapshot.shelves.map(shelf => [shelf.id, shelf]));
           const rows = candidates.map((candidate, index) => {
             const target = shelves.get(candidate.targetId);
@@ -268,8 +345,9 @@ export function createToolMethods({ now = () => new Date() } = {}) {
             };
           });
           const issues = geometryIssues(state.snapshot, state.parse);
-          const previewId = context.savePreview('recognition', { ...scope, rows, regionId }, { ...scope, jobId });
-          return { previewId, rows, issues };
+          const box = recognitionBox(range, state.parse);
+          const previewId = context.savePreview('recognition', { ...scope, rows, regionId, box }, { ...scope, jobId });
+          return { previewId, rows, issues, clipped };
         },
       });
     },
@@ -287,7 +365,7 @@ export function createToolMethods({ now = () => new Date() } = {}) {
         }
         let state = context.readDraftState(row);
         const issues = [];
-        for (const item of selected) {
+        for (const item of recognizeEditedCorners(selected, params.editedCorners, preview, state)) {
           if (item.status === 'same') continue;
           const command = item.status === 'new'
             ? { kind: 'shelf.create', cornersGrid: item.corners, regionId: preview.regionId ?? null }

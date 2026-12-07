@@ -1,0 +1,8 @@
+{
+  "dispatcher_agent": "/root",
+  "reviewer_agent": "/root/review",
+  "role": "ewan-plan-reviewer",
+  "submission_run_id": "plan-20261205-01-recognition-review",
+  "policy_id": "formal-review",
+  "activity": "本次以 collaboration.spawn_agent 委派独立只读审核，已接收核验结论。"
+}

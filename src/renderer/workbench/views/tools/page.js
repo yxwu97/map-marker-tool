@@ -3,7 +3,6 @@ import {
 } from '../../../canvas/index.js';
 import { byId, button, describeIssues, element, input } from '../../core/dom.js';
 
-const statusLabels = { draft: '草稿', published: '发布版', discarded: '已结束' };
 export const viewSettings = view => ({
   colorScheme: view.colorScheme, flipX: view.flipX, flipY: view.flipY, rotation: view.rotation,
 });
@@ -49,9 +48,7 @@ export function makePage({ root, close, workbench, context }, descriptor) {
   const page = element('article', { className: 'tool-page', 'data-tool': id, 'aria-labelledby': heading.id },
     element('header', { className: 'tool-heading' },
       back,
-      element('div', { className: 'tool-trail' },
-        ['工具', context.map?.name, [context.version?.versionLabel, statusLabels[context.status]].filter(Boolean).join(' ')]
-          .filter(Boolean).join(' / ')),
+      element('div', { className: 'tool-trail' }, ['工具', context.map?.name].filter(Boolean).join(' / ')),
       heading, element('p', { className: 'tool-description' }, detail)),
     element('div', { className: 'tool-columns' }, controls, preview),
     element('footer', { className: 'tool-footer' },
@@ -76,7 +73,7 @@ export function makePage({ root, close, workbench, context }, descriptor) {
     feedback.dataset.tone = tone;
   }
 
-  if (readOnly) report('当前版本只读，可查看工具参数。', 'warning');
+  if (readOnly) report('当前项目只读，可查看工具参数。', 'warning');
   return {
     controls, preview: previewBody, apply, report, readOnly,
     setAvailable(value) { canApply = value; syncButtons(); },

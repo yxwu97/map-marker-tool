@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import { AppError, ERROR_CODES } from '../shared/contracts/index.js';
 
-const defaultLayout = { leftCollapsed: false, rightWidth: 322 };
+const defaultLayout = {
+  leftCollapsed: false, rightWidth: 322, showCornerNumbers: true, showCornerCoordinates: false,
+  showAuxiliaries: true,
+};
 const defaultView = { colorScheme: 'engineering', flipX: false, flipY: true, rotation: 0 };
 const colorSchemes = ['engineering', 'standard', 'inverted', 'raw'];
 
@@ -28,18 +31,36 @@ function viewOf(value = {}) {
   };
 }
 
-const layoutOf = value => {
-  if (typeof value.leftCollapsed !== 'boolean' || !Number.isSafeInteger(value.rightWidth) ||
-      value.rightWidth < 200 || value.rightWidth > 800) throw invalid();
-  return { leftCollapsed: value.leftCollapsed, rightWidth: value.rightWidth };
-};
+function layoutOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
+  const {
+    leftCollapsed, rightWidth, showCornerNumbers = defaultLayout.showCornerNumbers,
+    showCornerCoordinates = defaultLayout.showCornerCoordinates, showAuxiliaries = defaultLayout.showAuxiliaries,
+  } = value;
+  if (typeof leftCollapsed !== 'boolean' || !Number.isSafeInteger(rightWidth) || rightWidth < 200 || rightWidth > 800 ||
+      [showCornerNumbers, showCornerCoordinates, showAuxiliaries].some(value => typeof value !== 'boolean')) throw invalid();
+  return { leftCollapsed, rightWidth, showCornerNumbers, showCornerCoordinates, showAuxiliaries };
+}
 
-export async function createPreferences(file) {
-  const defaults = { recent: [], layouts: {}, views: {} };
+function projectDirectory(value) {
+  return typeof value === 'string' && value.trim() && !value.includes('\0') && isAbsolute(value);
+}
+
+export async function createPreferences(file, { defaultProjectDir } = {}) {
+  const defaults = {
+    recent: [], layouts: {}, views: {}, defaultProjectDir,
+    ui: { cornerPointsCollapsed: false },
+  };
   let state = defaults;
   try {
     const value = JSON.parse(await readFile(file, 'utf8'));
-    if (Array.isArray(value.recent) && value.layouts && value.views) state = value;
+    if (Array.isArray(value.recent) && value.layouts && value.views) {
+      state = {
+        ...value,
+        defaultProjectDir: projectDirectory(value.defaultProjectDir) ? value.defaultProjectDir : defaultProjectDir,
+        ui: { cornerPointsCollapsed: value.ui?.cornerPointsCollapsed === true },
+      };
+    }
   } catch {
     // An absent or damaged local preference file must not block access to project data.
   }
@@ -66,18 +87,39 @@ export async function createPreferences(file) {
   }
 
   function listRecent() {
-    return state.recent.map(({ recentId, name, fileName }) => ({ recentId, name, fileName }));
+    return state.recent.map(({ recentId, name, fileName, path, openedAt }) => ({
+      recentId, name, fileName, location: typeof path === 'string' ? dirname(path) : '', openedAt: openedAt ?? null,
+    }));
   }
 
   function findRecent(recentId) {
     return state.recent.find(item => item.recentId === recentId);
   }
 
-  function remember({ path, name, fileName }) {
+  function remember({ path, name, fileName, fileKey, openedAt = new Date().toISOString() }) {
     return update(next => {
       const recentId = next.recent.find(item => item.path === path)?.recentId ?? randomUUID();
-      next.recent = [{ recentId, path, name, fileName }, ...next.recent.filter(item => item.path !== path)].slice(0, 20);
+      next.recent = [{ recentId, path, name, fileName, fileKey, openedAt },
+        ...next.recent.filter(item => item.path !== path)].slice(0, 20);
     });
+  }
+
+  function removeRecent(recentId) {
+    return update(next => { next.recent = next.recent.filter(item => item.recentId !== recentId); });
+  }
+
+  function getSettings() {
+    return { defaultProjectDir: state.defaultProjectDir, ...state.ui };
+  }
+
+  function setDefaultProjectDir(path) {
+    if (!projectDirectory(path)) throw new AppError(ERROR_CODES.INVALID_ARGUMENT, '请选择有效的项目保存目录。');
+    return update(next => { next.defaultProjectDir = path; }).then(getSettings);
+  }
+
+  function setUiPreferences({ cornerPointsCollapsed }) {
+    if (typeof cornerPointsCollapsed !== 'boolean') throw invalid();
+    return update(next => { next.ui.cornerPointsCollapsed = cornerPointsCollapsed; }).then(getSettings);
   }
 
   function viewKey(projectPath, mapId, versionId) {
@@ -89,7 +131,7 @@ export async function createPreferences(file) {
     let view = defaultView;
     try { layout = layoutOf(state.layouts[projectPath] ?? defaultLayout); } catch { /* recover local default */ }
     try { view = viewOf(state.views[viewKey(projectPath, mapId, versionId)]); } catch { /* recover local default */ }
-    return { layout: { ...layout }, view: { ...view } };
+    return { layout: { ...layout }, view: { ...view }, ui: { ...state.ui } };
   }
 
   function setLayout(projectPath, values) {
@@ -102,5 +144,25 @@ export async function createPreferences(file) {
     return update(next => { next.views[viewKey(projectPath, mapId, versionId)] = view; }).then(() => view);
   }
 
-  return { listRecent, findRecent, remember, get, setLayout, setView };
+  function copyProjectPreferences(sourcePath, targetPath) {
+    return update(next => {
+      if (Object.hasOwn(next.layouts, sourcePath)) next.layouts[targetPath] = structuredClone(next.layouts[sourcePath]);
+      else delete next.layouts[targetPath];
+      const copied = [];
+      for (const [key, view] of Object.entries(next.views)) {
+        let parts;
+        try { parts = JSON.parse(key); } catch { continue; }
+        if (!Array.isArray(parts) || parts.length !== 3) continue;
+        const [projectPath, mapId, versionId] = parts;
+        if (projectPath === targetPath) delete next.views[key];
+        if (projectPath === sourcePath) copied.push([viewKey(targetPath, mapId, versionId), structuredClone(view)]);
+      }
+      for (const [key, view] of copied) next.views[key] = view;
+    });
+  }
+
+  return {
+    listRecent, findRecent, remember, removeRecent, getSettings, setDefaultProjectDir, setUiPreferences,
+    get, setLayout, setView, copyProjectPreferences,
+  };
 }

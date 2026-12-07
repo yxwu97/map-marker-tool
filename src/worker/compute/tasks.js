@@ -28,27 +28,29 @@ export async function computeTask(kind, input, progress = () => {}) {
       return { parse, asset, shelves, regions: proposed.ok ? proposed.regions : [] };
     }
     case 'recognition': {
-      const { grid, parse, snapshot, boxCorners, regionBoundary, methodId = 'contour' } = input;
+      const { grid, parse, snapshot, boxCorners, regionBoundary, referenceBoundary } = input;
+      const methodId = input.methodId ?? (boxCorners ? 'contour' : 'auto');
       const map = mapMetrics(parse);
       progress('recognition', 0.1);
       const fullBox = [[-.5, map.height - .5], [map.width - .5, map.height - .5],
         [map.width - .5, -.5], [-.5, -.5]];
       const box = boxCorners ?? regionBoundary ?? fullBox;
       let candidates;
-      if (boxCorners) {
-        const fitted = runLocalFit({ grid, map, boxCorners, methodId });
+      let clipped = 0;
+      if (boxCorners || (regionBoundary && methodId !== 'auto')) {
+        const fitted = runLocalFit({ grid, map, boxCorners, regionBoundary, referenceBoundary, methodId });
         if (fitted.error) throw new AppError(ERROR_CODES.INVALID_ARGUMENT, fitted.error);
-        candidates = fitted.candidates;
+        ({ candidates, clipped } = fitted);
       } else {
         const { base, automatic } = detectShelfCandidates(detectorInput(grid, parse));
         candidates = [...base, ...automatic];
+        if (regionBoundary) candidates = candidates.filter(item => item.corners.every(point => hitQuad(point, regionBoundary)));
       }
-      if (regionBoundary) candidates = candidates.filter(item => item.corners.every(point => hitQuad(point, regionBoundary)));
       progress('comparison', 0.85);
       const { shelves } = snapshotGeometry(snapshot);
       const removed = snapshot.shelves.filter(shelf => shelf.lifecycle === 'deleted').map(shelf => shelfAsGeometry(shelf));
       const merged = snapshot.shelves.filter(shelf => shelf.lifecycle === 'merged').map(shelf => shelfAsGeometry(shelf));
-      return { candidates, rows: classifyLocalShelfFits({ candidates, box, shelves, removed, merged, map }) };
+      return { candidates, clipped, rows: classifyLocalShelfFits({ candidates, box, shelves, removed, merged, map }) };
     }
     case 'csv': {
       const { snapshot, parse, exportDate, offsetM } = input;

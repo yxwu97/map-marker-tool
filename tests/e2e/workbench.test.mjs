@@ -10,23 +10,27 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const evidence = join(root, 'data/fidelity-evidence/t15-e2e');
+const evidence = join(root, 'data/20261206-02-书架编辑优化-evidence/e2e');
 const electron = createRequire(import.meta.url)('electron');
 const execute = promisify(execFile);
 const reference = 'design/desk-version.pen';
 const scenarios = [
-  { name: 'shell', label: '工作台盒模型、遮罩、上下文菜单和焦点', boards: ['02', '09', '10', '12', '13', '14', '15', '17', '18', '19', '24'], ids: ['A02', 'A03', 'A04'] },
-  { name: 'editing', label: '项目隔离、导入、标注、草稿持久化和恢复', boards: ['01', '06', '11'], ids: ['A02', 'A03', 'A04'] },
+  { name: 'shell', label: '工作台盒模型、遮罩、上下文菜单和焦点', boards: ['02', '09', '10', '12', '13', '14', '15', '17', '18', '19', '24'], ids: ['AT02', 'AT03', 'AT06'] },
+  { name: 'editing', label: '项目隔离、导入、标注、安全保存和编辑恢复', boards: ['01', '06', '11'], ids: ['AT01', 'AT02', 'AT04', 'AT06'] },
   { name: 'tools', label: '显示、栅格、双路坐标校准与可取消识别', boards: ['20', '21', '22', '23'], ids: ['A05', 'A06', 'A10'] },
-  { name: 'delivery', label: '更换底图、发布预检、历史派生和四类成果', boards: ['03', '04', '05'], ids: ['A06', 'A07'] },
-  { name: 'migration', label: '迁移核对、备份校验与副本重开', boards: ['07', '08'], ids: ['A08', 'A09'] },
+  { name: 'delivery', label: '当前地图四类导出与更换底图无损恢复', boards: ['03', '04', '05'], ids: ['AT06'] },
+  { name: 'migration', label: '默认位置、最近项目、历史文件与备份副本', boards: ['07', '08'], ids: ['AT01', 'AT06'] },
+  { name: 'tools-expansion', label: '跨区接续、级联删除、测量与辅助图形', boards: [],
+    ids: ['AT01', 'AT02', 'AT03', 'AT04', 'AT05', 'AT06', 'AT07', 'AT08'] },
+  { name: 'desktop-functions', label: '桌面优化的图标工具、关于与手册、列数和浮动坐标校准',
+    boards: ['书架坐标校准'], ids: ['AT02', 'AT03', 'AT04', 'AT05', 'AT07', 'AT08'] },
 ];
 
 async function productDigest() {
   const files = [
     ...(await readdir(join(root, 'src'), { recursive: true, withFileTypes: true }))
       .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)),
-    join(root, 'package.json'), join(root, 'package-lock.json'), join(root, 'forge.config.cjs'),
+    ...['package.json', 'package-lock.json', 'forge.config.cjs', 'docs/user-manual.html'].map(path => join(root, path)),
   ].sort();
   const hash = createHash('sha256');
   for (const file of files) {
@@ -61,7 +65,7 @@ async function runScenario(scenario, scratch) {
   }
 }
 
-test('Electron 实机验收 A02–A09 与画板 01–24', { timeout: 5 * 60_000 }, async t => {
+test('Electron 实机验收 AT01–AT08 与桌面回归', { timeout: 5 * 60_000 }, async t => {
   const scratch = await mkdtemp(join(tmpdir(), '地图标注 E2E '));
   const executions = [];
   const boards = {};
@@ -90,7 +94,7 @@ test('Electron 实机验收 A02–A09 与画板 01–24', { timeout: 5 * 60_000 
         }
       });
     }
-    assert.equal(Object.keys(boards).length, 23, '画板 16 以检查清单交付，其余画板需要截图');
+    assert.equal(Object.keys(boards).length, scenarios.reduce((sum, scenario) => sum + scenario.boards.length, 0));
     assert.equal(await productDigest(), initialDigest, '执行期间产品源文件发生变化');
     await mkdir(evidence, { recursive: true });
     for (const [board, detail] of Object.entries(boards)) {
@@ -106,7 +110,7 @@ test('Electron 实机验收 A02–A09 与画板 01–24', { timeout: 5 * 60_000 
       comparison: {
         native: '系统窗口控制及系统字体回退由 T16 在目标安装环境复核。',
         dynamic: '项目、楼层和栏内数据来自诸暨原图、可复现的编辑步骤及合成楼层。',
-        changes: '设计 1.1 增补按行排号、成组参数、四角小数和双校准路径。',
+        changes: '截图记录现行桌面界面，03–05 和 07 用于换图与默认位置，另存浮动校准截图。',
       },
       remaining: 'A10 见 data/benchmarks，双端安装和换机在 T16 复核。',
     }, null, 2) + '\n');

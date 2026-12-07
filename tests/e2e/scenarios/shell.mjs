@@ -164,7 +164,7 @@ async function capture() {
     const data = {};
     const parts = ['#titlebar', '#toolbar', '#sidebar', '#viewport', '#inspector', '#statusbar',
       '#palette-layer', '#command-palette', '#editor-slot', "[data-editor='corners']",
-      '#publish', '#save-draft', '[data-display-code="S006"]', '[data-display-code="S006"] .pending',
+      '#save-draft', '[data-display-code="S006"]', '[data-display-code="S006"] .pending',
       '.context-menu', '#side-content', '.side-ops', '[data-editor="batch"]'];
     async function save(board, selectors = parts) {
       const result = await js(captureContext, selectors);
@@ -201,7 +201,8 @@ async function capture() {
     box(base['#viewport'], { x: 214, y: 102, width: 904, height: 764 });
     box(base['#inspector'], { x: 1118, y: 102, width: 322, height: 764 });
     box(base['#statusbar'], { x: 0, y: 866, width: 1440, height: 34 });
-    box(base['#publish'], { background: 'rgb(117, 228, 194)' });
+    box(base['#save-draft'], { background: 'rgb(117, 228, 194)' });
+    assert.equal(await js(() => document.querySelectorAll('#publish, #version').length), 0);
     box(base['[data-display-code="S006"]'], { background: 'rgb(32, 59, 57)', height: 31 });
     box(base['[data-display-code="S006"] .pending'], { color: 'rgb(244, 191, 116)' });
     const originalCenter = await center();
@@ -308,7 +309,7 @@ async function capture() {
     await writeFile(join(outDir, 'capture.json'), JSON.stringify({
       reference: 'design/desk-version.pen and design/review/原型高保真对照表-20261203.md',
       ui: 'in-app workbench capture; native window controls outside screenshot',
-      fixture: '诸暨市图书馆 / 二楼 / V003 草稿 / 修订 12 / S006',
+      fixture: '诸暨市图书馆 / 二楼 / 已保存 / 修订 12 / S006',
       platform: process.platform, architecture: process.arch,
       electron: process.versions.electron,
       observed: data, errors,

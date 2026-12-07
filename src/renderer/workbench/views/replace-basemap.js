@@ -24,25 +24,71 @@ export function installReplaceBasemap(workbench) {
   workbench.registerCommand('map.replace', () => openReplaceBasemap(workbench));
 }
 
+function matchesScope(workbench, base) {
+  const current = workbench.draftBase();
+  return current.sessionId === base.sessionId && current.mapId === base.mapId && current.versionId === base.versionId &&
+    current.expectedRevision === base.expectedRevision;
+}
+
+async function openRestoreBeforeReplace(workbench, base, closeReplace) {
+  const stale = '地图已更新，请重新打开更换底图后再恢复。';
+  if (!matchesScope(workbench, base)) {
+    workbench.notify(stale, { error: true });
+    return;
+  }
+  if (!await workbench.guardLeave()) return;
+  if (!matchesScope(workbench, base)) {
+    workbench.notify(stale, { error: true });
+    return;
+  }
+  const error = element('p', { className: 'form-error', role: 'status' });
+  const params = { ...base, mutationId: crypto.randomUUID() };
+  const cancel = button('取消', () => modal.close());
+  const confirm = button('确认恢复', restore, { className: 'primary' });
+  const modal = workbench.openModal({
+    title: '恢复上次换图前数据', className: 'replace-restore-dialog', narrow: true,
+    body: element('div', { className: 'form-stack' },
+      element('p', {}, '恢复换图前的底图、书架、区域和坐标校准，并将当前地图数据归档。'), error),
+    actions: [cancel, confirm],
+    onEscape(close) { if (!confirm.disabled) close(); },
+  });
+  async function restore() {
+    if (confirm.disabled) return;
+    if (!matchesScope(workbench, base)) {
+      error.textContent = stale;
+      return;
+    }
+    cancel.disabled = confirm.disabled = true;
+    error.textContent = '';
+    const result = await workbench.request('map.restoreBeforeReplace', params);
+    if (!result.ok) {
+      error.textContent = result.message;
+      cancel.disabled = confirm.disabled = false;
+      return;
+    }
+    modal.close();
+    closeReplace?.();
+    if (!matchesScope(workbench, base)) return;
+    await workbench.acceptImport(result.value);
+    workbench.notify('已恢复换图前的底图和标注。');
+  }
+}
+
 export async function openReplaceBasemap(workbench) {
   if (!await workbench.guardLeave()) return;
   const context = workbench.context();
   const { sessionId, mapId, map, readOnly, version, view } = context;
   if (!map || readOnly) return;
-  if (map.draftVersionId) {
-    return workbench.notify('此地图已有草稿。请先在版本历史中结束或发布当前草稿。', {
-      error: true, label: '查看历史版本', action: () => workbench.run('map.history'),
-    });
-  }
-  const versionId = map.currentPublishedId;
-  if (!versionId) return workbench.notify('更换底图需要已发布的来源版本。', { error: true });
+  const versionId = version?.versionId ?? map.draftVersionId ?? map.currentPublishedId;
+  if (!versionId) return workbench.notify('请选择需要更换底图的地图。', { error: true });
   const scope = { sessionId, mapId, versionId };
-  const loaded = version.versionId === versionId ? { ok: true, value: version }
+  const loaded = version?.versionId === versionId ? { ok: true, value: version }
     : await workbench.request('map.getVersion', scope);
   if (!loaded.ok) return workbench.notify(loaded.message, { error: true });
   const current = workbench.scope();
   if (current.sessionId !== sessionId || current.mapId !== mapId) return;
   const source = loaded.value;
+  const base = { ...scope, expectedRevision: source.revision };
 
   let authorization;
   let preview;
@@ -58,12 +104,16 @@ export async function openReplaceBasemap(workbench) {
   const metadata = element('div', { className: 'form-stack', 'data-replace-status': true });
   const fileBox = element('div', { className: 'import-file' }, '请选择 .stcm 或 .stcmx 文件');
   const message = element('p', { className: 'form-error', role: 'status' });
-  const confirm = button('导入并创建草稿', commit, { className: 'primary', disabled: true });
+  const confirm = button('确认更换底图', commit, { className: 'primary', disabled: true });
   const choose = button('选择底图…', pick);
   const cancel = button('取消', () => dismiss(modal.close));
+  const restore = source.canRestoreBeforeReplace
+    ? button('恢复上次换图前数据', () => openRestoreBeforeReplace(workbench, base, modal.close),
+      { 'data-restore-before-replace': true })
+    : null;
   const acknowledge = element('input', { type: 'checkbox', onchange: actions });
   const overlay = element('canvas', {
-    'aria-label': '新底图与发布版标注叠图',
+    'aria-label': '新底图与当前地图标注叠图',
     style: 'display:block;width:100%;height:160px;border:1px solid var(--stroke);border-radius:6px;',
   });
   const overlayTools = element('div', { style: 'display:flex;gap:7px;' },
@@ -79,8 +129,8 @@ export async function openReplaceBasemap(workbench) {
   const modal = workbench.openModal({
     title: '确认更换底图', className: 'replace-basemap',
     body: element('div', { className: 'form-stack' },
-      element('p', {}, map.name + ' · 来源 ' + source.versionLabel), fileBox, metadata, message),
-    actions: [choose, cancel, confirm],
+      element('p', {}, map.name + ' · 当前底图 ' + source.sourceFilename), fileBox, metadata, message),
+    actions: [restore, choose, cancel, confirm].filter(Boolean),
     onEscape: dismiss,
     onClose() { closed = true; clear(); cache.clear(); },
   });
@@ -95,7 +145,8 @@ export async function openReplaceBasemap(workbench) {
     confirm.disabled = !preview || saving || choosing ||
       (mode === 'copy' && (!preview.canCopy || !overlayReady || !acknowledge.checked));
     choose.disabled = saving || choosing;
-    cancel.disabled = saving;
+    cancel.disabled = saving || choosing;
+    if (restore) restore.disabled = saving || choosing;
   }
 
   function clear() {
@@ -150,7 +201,7 @@ export async function openReplaceBasemap(workbench) {
       : eligibility === 'unknown' ? '底图基准来源未证实，请重新识别。' : '底图基准有差异，请重新识别。';
     metadata.replaceChildren(
       element('strong', {}, reason),
-      deliveryTable(['核对项', '发布版', '新底图', '结果'], comparison.map(item => [
+      deliveryTable(['核对项', '当前地图', '新底图', '结果'], comparison.map(item => [
         comparisonLabels[item.field] ?? item.field,
         formatComparison(item.field, item.before, item.sourceMetadata),
         formatComparison(item.field, item.after, item.targetMetadata),
@@ -158,25 +209,35 @@ export async function openReplaceBasemap(workbench) {
       ]), 'max-height:148px;'),
       element('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' },
         button('不继承，重新识别', () => switchMode('recognize'), { 'aria-pressed': String(mode === 'recognize') }),
-        button('复制当前版标注', () => switchMode('copy'), { 'aria-pressed': String(mode === 'copy'), disabled: !canCopy })),
+        button('复制当前地图标注', () => switchMode('copy'), { 'aria-pressed': String(mode === 'copy'), disabled: !canCopy })),
       overlay, overlayTools,
       mode === 'copy'
         ? element('label', { style: 'display:flex;align-items:center;gap:7px;' },
           acknowledge, element('span', {}, '已核对新底图与原标注叠图'))
-        : element('small', {}, `新底图识别出 ${shelfCount} 架候选、${regionCount} 个区域。`));
+        : element('small', {},
+          `新底图识别出 ${shelfCount} 架候选、${regionCount} 个区域。换图前的底图及标注会在项目内留存，可恢复。`));
     requestAnimationFrame(paintOverlay);
     actions();
   }
 
   async function pick() {
     if (saving || choosing) return;
+    if (!matchesScope(workbench, base)) {
+      message.textContent = '地图已更新，请重新打开更换底图。';
+      return;
+    }
     choosing = true;
     actions();
     const response = await workbench.request('files.pick', { purpose: 'map-import' });
     choosing = false;
     actions();
+    if (closed || !matchesScope(workbench, base)) {
+      if (response.value?.token) void workbench.request('files.release', { token: response.value.token });
+      if (!closed) message.textContent = '地图已更新，请重新打开更换底图。';
+      return;
+    }
     if (!response.ok) { message.textContent = response.message; return; }
-    if (!response.value || closed) return;
+    if (!response.value) return;
     clear();
     authorization = response.value;
     choose.textContent = '重新选择';
@@ -186,7 +247,7 @@ export async function openReplaceBasemap(workbench) {
     message.textContent = '';
     const controller = new AbortController();
     analysis = controller;
-    const result = await workbench.waitJob('map.prepareReplace', { ...scope, token: authorization.token }, {
+    const result = await workbench.waitJob('map.prepareReplace', { ...base, token: authorization.token }, {
       signal: controller.signal, onProgress: event => {
         if (analysis === controller) fileBox.lastElementChild.textContent =
           '正在解析底图… ' + Math.round((event.progress ?? 0) * 100) + '%';
@@ -207,7 +268,11 @@ export async function openReplaceBasemap(workbench) {
 
   async function commit() {
     if (confirm.disabled) return;
-    const payload = { sessionId, mapId, previewId: preview.previewId, mode, overlayConfirmed: acknowledge.checked };
+    if (!matchesScope(workbench, base)) {
+      message.textContent = '地图已更新，请重新打开更换底图。';
+      return;
+    }
+    const payload = { ...base, previewId: preview.previewId, mode, overlayConfirmed: acknowledge.checked };
     const key = JSON.stringify(payload);
     if (mutation?.key !== key) mutation = { key, id: crypto.randomUUID() };
     saving = true;
@@ -218,16 +283,25 @@ export async function openReplaceBasemap(workbench) {
     if (closed) return;
     if (!result.ok) {
       message.textContent = result.message;
-      if (result.code === 'PREVIEW_STALE') {
+      if (['PREVIEW_STALE', 'REVISION_CONFLICT'].includes(result.code)) {
         clear();
         metadata.replaceChildren();
+        if (result.code === 'REVISION_CONFLICT') {
+          await workbench.refreshVersion();
+          message.textContent = '地图已更新，请重新打开更换底图。';
+        }
       }
       actions();
       return;
     }
     preview = undefined;
     modal.close();
+    if (!matchesScope(workbench, base)) return;
     await workbench.acceptImport(result.value);
-    workbench.notify('已创建 ' + result.value.version.versionLabel + ' 更换底图草稿。');
+    const restoredBase = { sessionId, mapId, versionId: result.value.version.versionId,
+      expectedRevision: result.value.version.revision };
+    workbench.notify('已更换底图。', result.value.version.canRestoreBeforeReplace ? {
+      label: '恢复原数据', action: () => openRestoreBeforeReplace(workbench, restoredBase),
+    } : undefined);
   }
 }

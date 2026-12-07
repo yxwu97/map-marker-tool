@@ -27,14 +27,14 @@ export function handleWorkbenchKey(event, {
 }) {
   if (event.defaultPrevented || event.isComposing || event.key === 'Process') return false;
   const mod = (event.metaKey || event.ctrlKey) && !event.altKey;
-  const save = mod && !event.shiftKey && isKey(event, 's');
+  const save = mod && isKey(event, 's');
   if (popup?.handleKey(event)) return true;
   if (popup || modal) {
     if (save) return consume(event);
     return false;
   }
   if (save) {
-    if (!event.repeat) run('draft.save');
+    if (!event.repeat) run(event.shiftKey ? 'project.saveAs' : 'draft.save');
     return consume(event);
   }
   const text = isTextEditing(event.target);

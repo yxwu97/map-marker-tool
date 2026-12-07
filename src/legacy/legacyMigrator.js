@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   describeSnapshotNodes, detectBaseShelves, loadAutoSparseShelves, migrateLegacyRegions,
-  planRegionMutation, quadError, shelfGeometry, suppressUnrecordedSparseShelves, twiceArea,
+  planRegionMutation, quadError, regionShelfConflictMessage, shelfGeometry, suppressUnrecordedSparseShelves, twiceArea,
 } from '../shared/annotations/index.js';
 import { AppError, ERROR_CODES, validateSnapshot } from '../shared/contracts/index.js';
 import { buildShelfNodeCsv, DEFAULT_EXPORT_OFFSET_M, NODE_CSV_HEADER } from '../shared/exports/index.js';
@@ -196,7 +196,9 @@ function reconstruct(storage, keys, map, asset, deltaBytes) {
     action = { type: 'replace', regions: savedRegions };
   } else if (savedRegions.length) {
     const restored = migrateLegacyRegions(savedRegions, active, map, maxRegionNumber);
-    if (restored.skippedIds.length || restored.invalidIds.length) invalid('旧区域存在重叠或无效边界，请补充完整快照。');
+    const [conflict] = restored.conflicts;
+    if (conflict) invalid('旧区域无法恢复：' + regionShelfConflictMessage(conflict), conflict.shelf.id);
+    if (restored.invalidIds.length) invalid('旧区域存在无效边界，请补充完整快照。', restored.invalidIds[0]);
     action = { type: 'replace', regions: restored.regions };
     maxRegionNumber = restored.maxRegionNumber;
   }

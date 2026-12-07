@@ -6,7 +6,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import * as sqlite from 'node:sqlite';
 import { AppError, ERROR_CODES } from '../../shared/contracts/index.js';
-import { inspectProjectIdentity, mapDatabaseError, openExistingDb } from './connection.js';
+import { inspectProjectIdentity, mapDatabaseError, openExistingDb, withTransaction } from './connection.js';
 import { SCHEMA_VERSION } from './schema.js';
 
 export function projectStateSummary(db, schemaVersion = SCHEMA_VERSION) {
@@ -86,18 +86,45 @@ function syncFile(path) {
   }
 }
 
+function renameProject(path, name, schemaVersion) {
+  const copy = openExistingDb(path, { schemaVersion });
+  try {
+    withTransaction(copy, () => {
+      copy.prepare('UPDATE projects SET name = ? WHERE singleton = 1').run(name);
+    });
+  } finally {
+    copy.close();
+  }
+}
+
+function checkCopy(path, expected, schemaVersion) {
+  const copy = openExistingDb(path, { readOnly: true, schemaVersion });
+  try {
+    const checks = checkIntegrity(copy);
+    if (JSON.stringify(expected) !== JSON.stringify(projectStateSummary(copy, schemaVersion))) {
+      throw new AppError(ERROR_CODES.IO_ERROR, '备份副本与所选提交状态不一致。');
+    }
+    return checks;
+  } finally {
+    copy.close();
+  }
+}
+
 /**
  * The caller holds its project queue until backup returns. The queue fixes the
  * selected commit boundary while SQLite is writing its consistent copy.
  */
 export async function backupProject(db, filename, {
-  method = 'auto', replace = false, observed, schemaVersion = SCHEMA_VERSION,
+  method = 'auto', replace = false, observed, schemaVersion = SCHEMA_VERSION, projectName,
 } = {}) {
   if (!['auto', 'backup', 'vacuum'].includes(method)) {
     throw new AppError(ERROR_CODES.INVALID_ARGUMENT, '备份方式无效。');
   }
   if (db.isTransaction || !db.location()) {
     throw new AppError(ERROR_CODES.INVALID_ARGUMENT, '一致备份需要已提交的本地项目文件。');
+  }
+  if (projectName !== undefined && (typeof projectName !== 'string' || !projectName.trim())) {
+    throw new AppError(ERROR_CODES.INVALID_ARGUMENT, '请输入另存项目的名称。');
   }
   const target = resolve(filename);
   const source = db.location();
@@ -116,23 +143,19 @@ export async function backupProject(db, filename, {
     } else {
       db.prepare('VACUUM INTO ?').run(temporaryPath);
     }
-    const copy = openExistingDb(temporaryPath, { readOnly: true, schemaVersion });
-    let checks;
-    try {
-      checks = checkIntegrity(copy);
-      const actual = projectStateSummary(copy, schemaVersion);
-      if (JSON.stringify(expected) !== JSON.stringify(actual)) {
-        throw new AppError(ERROR_CODES.IO_ERROR, '备份副本与所选提交状态不一致。');
-      }
-    } finally {
-      copy.close();
+    if (projectName !== undefined) {
+      expected.project.name = projectName.trim();
+      renameProject(temporaryPath, expected.project.name, schemaVersion);
     }
+    const checks = checkCopy(temporaryPath, expected, schemaVersion);
     chmodSync(temporaryPath, 0o600);
     syncFile(temporaryPath);
+    const identity = projectName === undefined ? null : statSync(temporaryPath, { bigint: true });
     checkTarget(source, target, replace, observed);
     if (replace) renameSync(temporaryPath, target);
     else linkSync(temporaryPath, target);
-    return { path: target, method: selectedMethod, ...checks, summary: expected };
+    return { path: target, method: selectedMethod, ...checks, summary: expected,
+      ...(identity?.ino ? { fileKey: `file:${identity.dev}:${identity.ino}` } : {}) };
   } catch (error) {
     throw mapDatabaseError(error);
   } finally {

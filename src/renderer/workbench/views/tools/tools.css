@@ -223,31 +223,79 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.tool-parameters progress {
-  width: 100%;
-  margin: 12px 0 4px;
-  accent-color: var(--mint);
-}
-.tool-recognition-results {
-  flex: 0 0 auto;
-  min-height: 0;
-  max-height: 58%;
-  overflow: auto;
-  border-top: 1px solid var(--stroke);
-  padding-top: 8px;
-}
-.tool-result-heading,
-.tool-result-pager {
+.tool-method-heading {
   display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.tool-method-help {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0 4px;
+  color: var(--mint);
+}
+.recognition-method-help { display: grid; gap: 14px; }
+.recognition-method-help dt { font-weight: 600; }
+.recognition-method-help dd { color: var(--muted); line-height: 1.55; }
+.recognition-panel {
+  left: 16px;
+  top: 64px;
+  right: auto;
+  bottom: auto;
+  width: min(372px, calc(100% - 32px));
+  max-height: calc(100% - 124px);
+  padding: 10px 12px;
+  gap: 8px;
+}
+#viewport[data-mode='fit'] .recognition-panel { visibility: hidden; }
+.recognition-panel .floating-panel-header { min-height: 28px; }
+.recognition-panel .floating-panel-header h2 {
+  font-size: 14px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recognition-panel .floating-panel-header .icon { width: 26px; height: 26px; min-height: 26px; }
+.recognition-tabs { display: flex; flex: none; gap: 4px; border-bottom: 1px solid var(--stroke); }
+.recognition-tabs button {
+  flex: 1 1 0;
+  min-height: 29px;
+  padding-inline: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-color: transparent;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: transparent;
+}
+.recognition-tabs button[aria-selected='true'] { background: var(--selected); color: var(--mint); border-bottom-color: var(--mint); }
+.recognition-parameters {
+  display: grid;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+  align-content: start;
+}
+.recognition-parameters progress { width: 100%; accent-color: var(--mint); }
+.recognition-parameters [role='status']:empty { display: none; }
+.recognition-box-controls { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.recognition-panel .tool-recognition-results { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.tool-result-heading {
+  display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 7px;
   padding: 3px 0;
 }
-.tool-result-heading h4 { margin: 0; }
-.tool-result-heading select { min-height: 29px; }
+.tool-result-heading select { flex: 1 1 auto; min-width: 0; min-height: 29px; }
+.tool-result-heading .tool-method-help { flex: 0 0 auto; }
 .tool-result-rows {
-  margin: 5px 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 5px;
   border-top: 1px solid var(--stroke);
 }
 .tool-result-row {
@@ -259,11 +307,31 @@
 }
 .tool-result-row > span { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .tool-result-row small { display: block; color: var(--muted); }
+.tool-result-row .tool-echo-evidence { color: var(--mint); }
+.tool-result-row .tool-node-edited { color: var(--warning); }
 .tool-result-row button { min-height: 28px; padding-inline: 7px; }
 .tool-result-category { color: var(--muted); white-space: nowrap; }
 .tool-result-category.new { color: var(--mint); }
 .tool-result-category.match { color: #a6c8ff; }
 .tool-result-category.conflict { color: var(--warning); }
+.recognition-node-editor {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 6px;
+  background: var(--raise);
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius);
+}
+.recognition-node-dimensions { flex: 1 1 auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.recognition-node-editor button { min-height: 26px; padding-inline: 7px; }
+.recognition-node-hint { flex-basis: 100%; color: var(--muted); }
+.recognition-footer { flex: none; padding-top: 8px; border-top: 1px solid var(--stroke); }
+.recognition-footer .tool-feedback { margin: 0 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recognition-footer-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.recognition-footer-actions button { min-height: 29px; padding-inline: 8px; }
 @media (max-height: 780px) {
   .tool-page { padding-block: 10px 12px; gap: 14px; }
   .tool-heading { padding-bottom: 12px; }

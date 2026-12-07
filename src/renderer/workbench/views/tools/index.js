@@ -6,7 +6,6 @@ const pages = {
   display: mountDisplay,
   raster: mountAlignment,
   calibration: mountCalibration,
-  recognition: mountRecognition,
 };
 
 export function install(workbench) {
@@ -22,4 +21,7 @@ export function install(workbench) {
       ...options, target, context: workbench.context(),
     })));
   }
+  workbench.registerCommand('tool.recognition', target => workbench.openRecognition(target, options => mountRecognition({
+    ...options, context: workbench.context(),
+  })));
 }

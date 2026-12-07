@@ -297,23 +297,24 @@ async function measure(app, desktop, file, sample, expectedPublished, backupDest
       await js(async () => {
         const { workbench } = await import('/renderer/workbench/core/app.js');
         await workbench.run('tool.recognition');
-        const button = [...document.querySelectorAll('.tool-page button')]
+        const button = [...document.querySelectorAll('[data-recognition] button')]
           .find(button => button.textContent.trim() === '运行识别与校验');
         button.click();
       });
       const delivery = await waitFor(() => controls.delivery, '收到实际识别结果并延迟其交付');
       assert.ok(delivery.message.ok);
       await js(() => document.querySelector('[data-panel="maps"]').click());
-      await waitFor(() => js(() => !document.querySelector('.tool-page')), '切走来源工具页');
+      assert.equal(await js(() => Boolean(document.querySelector('[data-recognition]'))), true);
       await js(mapId => document.querySelector('[data-map-id="' + mapId + '"]').click(), sample.other);
       await waitFor(() => js(() => document.querySelector('#map-name').textContent === '对照楼层'), '切到另一楼层');
+      assert.equal(await js(() => Boolean(document.querySelector('[data-recognition]'))), false);
       const beforeDelivery = await context();
       delivery.forward(delivery.message);
       controls.delivery = undefined;
       await waitFor(async () => (await events(delivery.message.jobId)).some(event => event.event === 'job.result'),
         '真实迟到事件抵达 renderer');
       assert.deepEqual(await context(), beforeDelivery);
-      assert.equal(await js(() => Boolean(document.querySelector('.tool-recognition-results'))), false);
+      assert.equal(await js(() => Boolean(document.querySelector('[data-recognition], .tool-recognition-results'))), false);
       rejectedLate = { count: 1, matchedSourceMap: delivery.message.mapId === sample.primary };
       assert.ok(rejectedLate.matchedSourceMap);
       await js(mapId => document.querySelector('[data-map-id="' + mapId + '"]').click(), sample.primary);

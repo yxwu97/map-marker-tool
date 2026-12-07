@@ -29,7 +29,7 @@ export function drawShelfRectangle(p1,p2,side,map){
   // Grid winding is clockwise even when an STCM metric axis is inverted.
   const sign=Math.sign(map.resX*map.resY), normal=[sign*dy/length,-sign*dx/length];
   const depth=(s[0]-a[0])*normal[0]+(s[1]-a[1])*normal[1];
-  if(!(depth>0))return {error:'第三点须在 P1→P2 的顺时针一侧，请点另一侧或反向重画长边。',corners:null};
+  if(!(depth>0))return {error:'第三点须在长边一从起端到末端的顺时针一侧，请点另一侧或反向重画长边。',corners:null};
   if(depth>length+1e-9)return {error:'进深超过首条长边，请沿整排长边重新取点。',corners:null};
   const corners=[p1.slice(),p2.slice(),toGrid(offset2(b,normal,depth),map),toGrid(offset2(a,normal,depth),map)];
   return {corners,error:quadError(corners,-1,map)};

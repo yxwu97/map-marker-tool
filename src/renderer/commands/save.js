@@ -60,7 +60,7 @@ export function createSaveController({
       return Promise.resolve(notSaved(COMMAND_REASONS.conflict, 'REVISION_CONFLICT'));
     }
     if (!failedRequest && !makeRequest) {
-      onFeedback(`当前草稿已保存 · 修订 ${context.revision}`);
+      onFeedback('当前已保存');
       return Promise.resolve({ ok: true, value: { revision: context.revision }, alreadySaved: true });
     }
 
@@ -91,7 +91,7 @@ export function createSaveController({
         // The captured request survives transport errors and remains unchanged on retry.
         result = await write(structuredClone(request));
       } catch (error) {
-        result = notSaved(error?.message || '保存草稿失败。', error?.code ?? 'IO_ERROR');
+        result = notSaved(error?.message || '保存失败，请重试。', error?.code ?? 'IO_ERROR');
       }
 
       if (!current()) return notSaved(COMMAND_REASONS.stale, 'SESSION_EXPIRED');
@@ -99,7 +99,7 @@ export function createSaveController({
         failedRequest = undefined;
         const revision = result.value?.revision ?? result.revision ?? getContext().revision;
         update({ phase: 'saved', revision });
-        onFeedback(`草稿已保存 · 修订 ${revision}`, result);
+        onFeedback('已保存', result);
       } else if (result?.code === 'REVISION_CONFLICT' || result?.code === 'PREVIEW_STALE') {
         failedRequest = undefined;
         update({ phase: 'conflict', revision: context.revision, result });
@@ -107,10 +107,10 @@ export function createSaveController({
         onFeedback(COMMAND_REASONS.conflict, result);
       } else {
         failedRequest = request;
-        result ??= notSaved('保存草稿失败。', 'IO_ERROR');
+        result ??= notSaved('保存失败，请重试。', 'IO_ERROR');
         const phase = failedRequest ? 'saveFailed' : 'saved';
         update({ phase, revision: context.revision, result });
-        onFeedback(result.message || '保存草稿失败，请重试。', result);
+        onFeedback(result.message || '保存失败，请重试。', result);
       }
       return result;
     }).finally(() => {

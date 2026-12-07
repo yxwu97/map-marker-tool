@@ -61,6 +61,38 @@ export function hitTestMap(point, { parse, snapshot, view }) {
   return { kind: 'empty', id: null, gridXY };
 }
 
+function distanceToSegment([x, y], [ax, ay], [bx, by]) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / lengthSquared)) : 0;
+  return Math.hypot(x - ax - dx * t, y - ay - dy * t);
+}
+
+function hitsAuxiliary(item, { point, gridXY, gridToScreen, resolutionM, tolerance }) {
+  switch (item.kind) {
+    case 'point': {
+      const [x, y] = gridToScreen(item.pointGrid);
+      return Math.hypot(x - point[0], y - point[1]) <= tolerance;
+    }
+    case 'line':
+      return distanceToSegment(point, gridToScreen(item.startGrid), gridToScreen(item.endGrid)) <= tolerance;
+    case 'rect':
+      return hitQuad(gridXY, item.cornersGrid);
+    case 'circle':
+      return Math.hypot(...gridXY.map((value, axis) => (value - item.centerGrid[axis]) * resolutionM[axis])) <= item.radiusM;
+    default:
+      return false;
+  }
+}
+
+export function hitTestAuxiliary(point, { parse, snapshot, view, showAuxiliaries = true, kinds, tolerance = 8 }) {
+  if (!showAuxiliaries || !snapshot.auxiliaries?.length) return null;
+  const { gridToScreen, screenToGrid } = createViewTransform(parse, view);
+  const geometry = { point, gridXY: screenToGrid(point), gridToScreen, resolutionM: parse.resolutionM, tolerance };
+  return snapshot.auxiliaries.findLast(item => (!kinds || kinds.includes(item.kind)) && hitsAuxiliary(item, geometry)) ?? null;
+}
+
 export function hitTestCorner(point, { parse, view, corners, tolerance = 8 }) {
   const transform = createViewTransform(parse, view);
   let result = null;

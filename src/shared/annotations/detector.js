@@ -1,7 +1,9 @@
 import {
   hitQuad, insetShelfCorners, minimumShelfTurn, polygonsOverlap, projectionOverlap,
-  projectionRange, quadError, shelfFrame, shelfGeometry, twiceArea,
+  polygonError, projectionRange, quadError, shelfFrame, shelfGeometry, twiceArea,
 } from './geometry.js';
+import { recognitionMethods } from './recognition-methods.js';
+import { fitSparseLayout, sparseLayoutEvidence } from './sparse-layout.js';
 
 // Coordinates are grid-cell centres. Orientations are fitted in metric space.
 // A wall usually has unexplored cells along one side. A freestanding
@@ -148,62 +150,108 @@ export function detectShelves(grid, width, height, rx, ry) {
 }
 
 export const localFitMethods=[{
-  id:'contour',label:'轮廓清晰的书架',
-  description:'适合轮廓连续或只有小断口的书架。请在四周留出通道供识别。',reference:null,
+  ...recognitionMethods.contour,reference:null,
   fit({grid,width,height,resX,resY}){
     return detectShelves(grid,width,height,resX,resY).map(({corners,length,depth})=>
       ({corners,measurements:{length,depth}}));
   }
 },{
-  id:'sparse-pairs',label:'断续点列的书架',
-  description:'适合沿长边重复出现两侧回波的书架。请框入两端及两侧通道。',
-  reference:null,padding:1.15,fit:fitSparseShelfPairs
+  ...recognitionMethods['sparse-pairs'],reference:null,padding:1.15,fit:fitManualSparsePairs
 }];
 
-export function runLocalFit({methodId,grid,map,boxCorners,insetCorners=insetShelfCorners,reference,methods=localFitMethods}){
-  const reject=error=>({candidates:[],clipped:0,error});
-  const method=methods.find(item=>item.id===methodId);
-  if(!method)return reject('识别方法不可用。');
-  if(method.reference && reference==null)return reject('请先选择此识别方法所需的参照。');
-  if(grid?.length!==map.width*map.height)return reject('请先打开有效的栅格地图。');
-  const error=quadError(Array.isArray(boxCorners)?boxCorners:[],-1,map);
-  if(error)return reject(error);
+function cropBounds(polygon,map,padding=0){
+  const xs=polygon.map(p=>p[0]),ys=polygon.map(p=>p[1]);
+  return [
+    Math.max(0,Math.floor(Math.min(...xs)-padding/map.resX)),
+    Math.max(0,Math.floor(Math.min(...ys)-padding/map.resY)),
+    Math.min(map.width-1,Math.ceil(Math.max(...xs)+padding/map.resX)),
+    Math.min(map.height-1,Math.ceil(Math.max(...ys)+padding/map.resY)),
+  ];
+}
 
-  // Keep nearby echoes for boundary checks and the detector's aisle tests.
-  const {resX,resY}=map;
-  const padding=method.padding??.35;
-  const xs=boxCorners.map(p=>p[0]),ys=boxCorners.map(p=>p[1]);
-  const x0=Math.max(0,Math.floor(Math.min(...xs)-padding/resX));
-  const y0=Math.max(0,Math.floor(Math.min(...ys)-padding/resY));
-  const width=Math.min(map.width-1,Math.ceil(Math.max(...xs)+padding/resX))-x0+1;
-  const height=Math.min(map.height-1,Math.ceil(Math.max(...ys)+padding/resY))-y0+1;
+function cropRaster(grid,map,bounds,padding){
+  const [x0,y0,x1,y1]=cropBounds(bounds,map,padding);
+  const width=x1-x0+1,height=y1-y0+1;
   const crop=new Int8Array(width*height);
   for(let y=0;y<height;y++){
     const start=(y0+y)*map.width+x0;
     crop.set(grid.subarray(start,start+width),y*width);
   }
-  const fits=method.fit({grid:crop,width,height,resX,resY,origin:[x0,y0],
-    boxCorners:boxCorners.map(p=>p.slice()),reference});
+  return {grid:crop,width,height,resX:map.resX,resY:map.resY,origin:[x0,y0],
+    artificialEdges:{left:x0>0,right:x1<map.width-1,bottom:y0>0,top:y1<map.height-1}};
+}
+
+function fitManualSparsePairs(crop,{target,contains}){
+  const {origin:[x0,y0],resX,resY}=crop;
+  const clusters=sparseEchoClusters(crop).filter(point=>contains([x0+point.x/resX,y0+point.y/resY]));
+  const legacy=fitSparseShelfPairs(crop,clusters,true);
+  return fitSparseLayout({map:crop,clusters,legacy,target:target.map(([x,y])=>[x-x0,y-y0])});
+}
+
+function localSparseFits({grid,map,target,referenceBoundary,method}){
+  const reference=!polygonError(referenceBoundary,map) &&
+    target.every(point=>hitQuad(point,referenceBoundary))?referenceBoundary:null;
+  const run=(bounds,contains)=>{
+    const crop=cropRaster(grid,map,bounds,method.padding);
+    return {...method.fit(crop,{target,contains}),origin:crop.origin};
+  };
+  if(reference){
+    const initial=run(reference,point=>hitQuad(point,reference));
+    if(initial.hasReference)return initial;
+  }
+  const [left,bottom,right,top]=cropBounds(target,map,10);
+  const halo=[[left,bottom],[right,top]];
+  return run([...(reference??[]),...halo],([x,y])=>
+    (x>=left && x<=right && y>=bottom && y<=top) || Boolean(reference && hitQuad([x,y],reference)));
+}
+
+function targetCandidates({fits,origin:[x0,y0]},target,map,insetCorners){
   const candidates=[];
   let clipped=0;
-  for(const {corners:local,measurements} of fits){
+  for(const {corners:local,measurements,evidence,adoptable} of fits){
     if(!Array.isArray(local) || local.length!==4 || !local.every(p=>Array.isArray(p) && p.length===2 && p.every(Number.isFinite)))continue;
-    const translated=local.map(([x,y])=>[x+x0,y+y0]);
+    const translate=([x,y])=>[x+x0,y+y0];
+    const translated=local.map(translate);
     const raw=twiceArea(translated)>0?[translated[0],translated[3],translated[2],translated[1]]:translated;
     // Check the fitted bounds before the one-cell inset can hide a cut.
-    if(!raw.every(p=>hitQuad(p,boxCorners))){
-      if(polygonsOverlap(raw,boxCorners))clipped++;
+    if(!raw.every(p=>hitQuad(p,target))){
+      if(polygonsOverlap(raw,target))clipped++;
       continue;
     }
     if(quadError(raw,-1,map))continue;
     const corners=insetCorners(raw,1);
     if(!corners || quadError(corners,-1,map))continue;
-    candidates.push({corners,...shelfGeometry(corners,resX,resY),measurements});
+    const candidate={corners,...shelfGeometry(corners,map.resX,map.resY),measurements};
+    if(adoptable!==undefined)candidate.adoptable=adoptable;
+    if(evidence)candidate.evidence={...evidence,stations:evidence.stations.map(station=>
+      ({...station,points:station.points.map(translate)}))};
+    candidates.push(candidate);
   }
   return {candidates,clipped};
 }
 
-function sparseEchoClusters({grid,width,height,resX,resY}){
+export function runLocalFit({methodId,grid,map,boxCorners,regionBoundary,referenceBoundary,
+  insetCorners=insetShelfCorners,reference,methods=localFitMethods}){
+  const reject=error=>({candidates:[],clipped:0,error});
+  const method=methods.find(item=>item.id===methodId);
+  if(!method)return reject('识别方法不可用。');
+  if(method.reference && reference==null)return reject('请先选择此识别方法所需的参照。');
+  if(grid?.length!==map.width*map.height)return reject('请先打开有效的栅格地图。');
+  const target=regionBoundary??boxCorners;
+  const error=regionBoundary===undefined
+    ?quadError(Array.isArray(boxCorners)?boxCorners:[],-1,map)
+    :polygonError(regionBoundary,map);
+  if(error)return reject(error);
+  if(method.fit===fitManualSparsePairs){
+    const result=localSparseFits({grid,map,target,referenceBoundary:regionBoundary??referenceBoundary,method});
+    return targetCandidates(result,target,map,insetCorners);
+  }
+  const crop=cropRaster(grid,map,target,method.padding??.35);
+  const fits=method.fit({...crop,boxCorners:target.map(p=>p.slice()),reference});
+  return targetCandidates({fits,origin:crop.origin},target,map,insetCorners);
+}
+
+function sparseEchoClusters({grid,width,height,resX,resY,artificialEdges}){
   const seen=new Uint8Array(grid.length);
   const queue=new Int32Array(grid.length);
   const clusters=[];
@@ -226,6 +274,9 @@ function sparseEchoClusters({grid,width,height,resX,resY}){
     }
     const spanX=(right-left+1)*resX,spanY=(top-bottom+1)*resY;
     if(Math.hypot(spanX,spanY)>.94)continue;
+    if(artificialEdges &&
+      ((artificialEdges.left && left===0) || (artificialEdges.right && right===width-1) ||
+       (artificialEdges.bottom && bottom===0) || (artificialEdges.top && top===height-1)))continue;
     clusters.push({x:sumX*resX/tail,y:sumY*resY/tail,
       compact:Math.max(spanX,spanY)<=.32, cells:Array.from(queue.subarray(0,tail))});
   }
@@ -263,7 +314,7 @@ function sparseShelfDirections(clusters){
   return directions.flatMap(angle=>[-3,-2,-1,0,1,2,3].map(delta=>angle+delta*Math.PI/180));
 }
 
-function sparseEchoPairs(clusters,project,map){
+function sparseEchoPairs(clusters,project,map,measure=false){
   const points=clusters.filter(p=>p.compact).map(p=>project(p.x,p.y)).sort((a,b)=>a[0]-b[0]);
   const pairs=[];
   for(let i=0;i<points.length;i++){
@@ -272,7 +323,11 @@ function sparseEchoPairs(clusters,project,map){
       const [along,across]=points[j];
       if(along-u>.16)break;
       const depth=Math.abs(across-v);
-      if(depth>=.30 && depth<=.74)pairs.push({u:(u+along)/2,v:(v+across)/2,depth});
+      if(depth>=.30 && depth<=.74){
+        const pair={u:(u+along)/2,v:(v+across)/2,depth};
+        if(measure)pair.points=[points[i],points[j]];
+        pairs.push(pair);
+      }
     }
   }
   // A transverse end return can join the two sides in one component.
@@ -280,7 +335,11 @@ function sparseEchoPairs(clusters,project,map){
     if(cluster.compact)continue;
     const echoes=cluster.cells.map(i=>project((i%map.width)*map.resX,Math.floor(i/map.width)*map.resY));
     const [u0,u1]=projectionRange(echoes,[1,0]),[v0,v1]=projectionRange(echoes,[0,1]);
-    if(u1-u0<=.25 && v1-v0>=.32 && v1-v0<=.74)pairs.push({u:(u0+u1)/2,v:(v0+v1)/2,depth:v1-v0,cap:true});
+    if(u1-u0<=.25 && v1-v0>=.32 && v1-v0<=.74){
+      const pair={u:(u0+u1)/2,v:(v0+v1)/2,depth:v1-v0,cap:true};
+      if(measure)pair.points=[echoes.find(p=>p[1]===v0),echoes.find(p=>p[1]===v1)];
+      pairs.push(pair);
+    }
   }
   return pairs.sort((a,b)=>a.u-b.u);
 }
@@ -356,9 +415,27 @@ function sparseEndAtWall(point,sign,at){
   return false;
 }
 
-function fitSparseShelfPairs(map){
+function legacySparseEvidence(supported,pitch,gridPoint,at,center,depth){
+  const stations=[];
+  for(const [i,p] of supported.entries()){
+    const previous=supported[i-1];
+    if(previous){
+      const steps=Math.round((p.u-previous.u)/pitch);
+      for(let step=1;step<steps;step++){
+        const u=previous.u+(p.u-previous.u)*step/steps;
+        const hit=[-1,1].flatMap(side=>[-.08,0,.08].flatMap(du=>[-.06,0,.06].map(dv=>
+          [u+du,center(u)+side*depth/2+dv]))).find(point=>at(...point)<0);
+        stations.push({kind:hit?'single':'missing',points:hit?[gridPoint(...hit).map(Math.round)]:[]});
+      }
+    }
+    stations.push({kind:'paired',points:p.points.map(point=>gridPoint(...point))});
+  }
+  return sparseLayoutEvidence(stations,false,'legacy');
+}
+
+function fitSparseShelfPairs(map,clusters=sparseEchoClusters(map),measure=false){
   const {grid,width,height,resX,resY}=map;
-  const clusters=sparseEchoClusters(map), proposals=[];
+  const proposals=[];
   for(const angle of sparseShelfDirections(clusters)){
     const c=Math.cos(angle),s=Math.sin(angle);
     const project=(x,y)=>[x*c+y*s,-x*s+y*c];
@@ -367,7 +444,7 @@ function fitSparseShelfPairs(map){
       const point=gridPoint(u,v),x=Math.round(point[0]),y=Math.round(point[1]);
       return x>=0 && y>=0 && x<width && y<height?grid[y*width+x]:null;
     };
-    const pairs=sparseEchoPairs(clusters,project,map);
+    const pairs=sparseEchoPairs(clusters,project,map,measure);
     for(const fit of sparsePairRuns(pairs,at)){
       const run=fit.run.slice();
       let slots=fit.slots;
@@ -422,16 +499,20 @@ function fitSparseShelfPairs(map){
       const corners=[[bounds[0],middle+halfDepth],[bounds[1],middle+halfDepth],
         [bounds[1],middle-halfDepth],[bounds[0],middle-halfDepth]].map(([u,v])=>
         gridPoint(u*along[0]+v*across[0],u*along[1]+v*across[1]));
-      proposals.push({corners,score:supported.length+Number(Boolean(run[0].cap))+Number(Boolean(run.at(-1).cap)),
+      const proposal={corners,score:supported.length+Number(Boolean(run[0].cap))+Number(Boolean(run.at(-1).cap)),
         error:supported.reduce((sum,p)=>sum+Math.abs(p.v-center(p.u)),0)/supported.length,
-        measurements:{groups:slots,pairedGroups:supported.length,pitch}});
+        measurements:{groups:slots,pairedGroups:supported.length,pitch}};
+      if(measure)proposal.evidence=legacySparseEvidence(supported,pitch,gridPoint,at,center,depth);
+      proposals.push(proposal);
     }
   }
   const results=[];
   for(const proposal of proposals.sort((a,b)=>b.score-a.score || a.error-b.error)){
-    const {corners,measurements}=proposal;
+    const {corners,measurements,evidence}=proposal;
     if(results.some(peer=>polygonsOverlap(peer.corners,corners)))continue;
-    results.push({corners,measurements,...shelfGeometry(corners,resX,resY)});
+    const fit={corners,measurements,...shelfGeometry(corners,resX,resY)};
+    if(evidence)Object.assign(fit,{evidence,adoptable:true});
+    results.push(fit);
   }
   return results.sort((a,b)=>a.cx-b.cx || b.cy-a.cy).map(f=>{
     const peers=localShelfPeers(f,results,resX,resY).filter(g=>{
@@ -440,7 +521,9 @@ function fitSparseShelfPairs(map){
       return aisle>=.24 && Math.abs(g.depth-f.depth)<=.20 && Math.abs(Math.sin(g.angle-f.angle))<=.08;
     });
     // Nearby independent fits corroborate the row without inventing a shelf or its ends.
-    return {corners:f.corners,measurements:{...f.measurements,alignedNeighbours:peers.length}};
+    const {corners,evidence,adoptable}=f;
+    const fit={corners,measurements:{...f.measurements,alignedNeighbours:peers.length}};
+    return evidence?{...fit,evidence,adoptable}:fit;
   });
 }
 

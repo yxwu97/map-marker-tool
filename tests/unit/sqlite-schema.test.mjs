@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import {
-  APPLICATION_ID, SCHEMA_VERSION, backupProject, createProjectDb, openProjectDb,
+  APPLICATION_ID, SCHEMA_VERSION, backupProject, createProjectDb, deleteMapCascade, openProjectDb,
   readProject, rebuildTable, upgradeProject, withTransaction,
 } from '../../src/worker/db/index.js';
 
@@ -124,6 +124,46 @@ test('唯一草稿、发布快照只读及资产长度由数据库保护', t => 
   assert.throws(() => db.exec("INSERT INTO map_assets SELECT 'bad', printf('%064d', 1), 1, format, content FROM map_assets"),
     /CHECK constraint failed/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM map_versions').get().n, 2);
+});
+
+test('删除地图级联清理各版本和旧导入，保留共享资产及其发布版保护', t => {
+  const { db } = workspace(t);
+  seeded(db);
+  db.exec("INSERT INTO legacy_imports VALUES ('old', 'm1', 'digest', '{}', '{}', '2026-12-03')");
+  addVersion(db, { id: 'v3', versionNo: 3, parentId: 'v1', sourceId: 'old', status: 'published' });
+  withTransaction(db, () => {
+    addMap(db, 'shared', 'v4');
+    addVersion(db, { id: 'v4', mapId: 'shared', status: 'published' });
+  });
+
+  assert.throws(() => deleteMapCascade(db, 'm1'), /事务/);
+  withTransaction(db, () => deleteMapCascade(db, 'm1'));
+  for (const table of ['draft_operations', 'legacy_imports']) {
+    assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count, 0);
+  }
+  assert.deepEqual(db.prepare('SELECT id FROM map_versions').all().map(row => row.id), ['v4']);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM map_assets').get().count, 1);
+  assert.throws(() => db.exec("DELETE FROM map_versions WHERE id = 'v4'"), /immutable/);
+  assert.throws(() => db.exec("UPDATE map_versions SET note = '改写' WHERE id = 'v4'"), /immutable/);
+  withTransaction(db, () => deleteMapCascade(db, 'shared'));
+  assert.equal(db.prepare('SELECT count(*) AS count FROM map_assets').get().count, 0);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+  assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('删图事务失败回滚已发布记录、父版本指针及暂时移除的触发器', t => {
+  const { db } = workspace(t);
+  seeded(db);
+  db.exec(`CREATE TRIGGER reject_map_delete BEFORE DELETE ON maps
+    BEGIN SELECT RAISE(ABORT, 'forced map deletion failure'); END;`);
+  assert.throws(() => withTransaction(db, () => deleteMapCascade(db, 'm1')), /forced map deletion failure/);
+  assert.equal(db.prepare("SELECT current_published_id FROM maps WHERE id = 'm1'").get().current_published_id, 'v1');
+  assert.equal(db.prepare("SELECT parent_version_id FROM map_versions WHERE id = 'v2'").get().parent_version_id, 'v1');
+  assert.equal(db.prepare('SELECT count(*) AS count FROM draft_operations').get().count, 1);
+  assert.throws(() => db.exec("DELETE FROM map_versions WHERE id = 'v1'"), /immutable/);
+  assert.throws(() => db.exec("UPDATE map_versions SET note = '改写' WHERE id = 'v1'"), /immutable/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
 
 test('在线备份和 VACUUM INTO 生成通过完整性、外键、项目摘要及冻结 CSV 核对的独立文件', async t => {

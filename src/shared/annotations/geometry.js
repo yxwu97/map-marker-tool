@@ -37,12 +37,14 @@ export function quadError(points, winding, map){
   }))return '四角须按原顺序构成严格凸四边形。';
   return '';
 }
+export const HIT_QUAD_TOLERANCE = 1e-8;
+
 export function hitQuad([x,y],points){
   if(points.length<3)return false;
   const cross=points.map(([px,py],i)=>{
     const [qx,qy]=points[(i+1)%points.length];return (qx-px)*(y-py)-(qy-py)*(x-px);
   });
-  return cross.every(v=>v>=-1e-8) || cross.every(v=>v<=1e-8);
+  return cross.every(v=>v>=-HIT_QUAD_TOLERANCE) || cross.every(v=>v<=HIT_QUAD_TOLERANCE);
 }
 
 // Shelf edits use grid coordinates at the boundary and metres for all geometry.

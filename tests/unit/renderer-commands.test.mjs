@@ -4,6 +4,7 @@ import {
   COMMAND_REASONS, commandState, createCommandController, createSaveController, handleWorkbenchKey,
   isTextEditing, menuCommands, openCommandList, placeMenu, reviewNextQueue, searchCommands,
 } from '../../src/renderer/commands/index.js';
+import { regionPreviewRows } from '../../src/renderer/workbench/core/region-preview.js';
 
 function workbench(overrides = {}) {
   return {
@@ -34,6 +35,50 @@ function key(key, options = {}) {
 
 const choice = (items, id) => items.find(item => item.id === id);
 
+test('画布右键在空白、区域、单架和多选中提供两种模式并标注当前模式', () => {
+  const context = workbench({ mode: 'pan' });
+  const targets = [{}, { regionId: 'r1' }, { shelfId: 's6' }, { shelfId: 's7', multiple: true }];
+  for (const { multiple, ...target } of targets) {
+    const state = multiple ? { ...context, selectedIds: ['s6', 's7'] } : context;
+    const menu = menuCommands(state, { surface: 'canvas', ...target });
+    assert.equal(menu[0].id, 'map.selectionTool');
+    assert.equal(menu[1].id, 'map.panTool');
+    assert.equal(menu[1].shortcut, '当前');
+    assert.ok(menu[0].enabled && menu[1].enabled);
+  }
+});
+
+test('删图的项目作用域允许其他楼层、无版本地图及发布版，重验会话和目标', () => {
+  const maps = [{ mapId: 'map' }, { mapId: 'pending' }];
+  let context = workbench({ maps, status: 'published' });
+  const entry = menuCommands(context, { surface: 'mapItem', mapId: 'pending' })[0];
+  assert.equal(entry.enabled, true);
+  assert.equal(commandState('map.delete', { ...context, readOnly: true }, entry.target).reason, COMMAND_REASONS.readOnlyFile);
+  assert.equal(commandState('map.delete', { ...context, saveState: 'submitting' }, entry.target).reason, COMMAND_REASONS.submitting);
+  const controller = createCommandController({ getContext: () => context, handlers: { 'map.delete': target => target.mapId } });
+  context = { ...context, mapId: 'pending', versionId: undefined };
+  assert.equal(controller.run(entry), 'pending');
+  context = { ...context, maps: [] };
+  assert.equal(controller.run(entry).reason, COMMAND_REASONS.mapItem);
+  context = { ...context, sessionId: 'other', maps };
+  assert.equal(controller.run(entry).reason, COMMAND_REASONS.stale);
+});
+
+test('已删除行仅对已删除对象开放恢复与清理，分析可用而辅助在发布版只读', () => {
+  const context = workbench();
+  const entries = menuCommands(context, { surface: 'deletedRow', shelfId: 's9' });
+  assert.deepEqual(entries.map(entry => entry.id), ['shelf.restoreDeleted', 'shelf.purge']);
+  assert.ok(entries.every(entry => entry.enabled));
+  for (const { id } of entries) {
+    assert.equal(commandState(id, context, { shelfId: 's10' }).reason, COMMAND_REASONS.deletedShelf);
+    assert.equal(commandState(id, { ...context, readOnly: true }, { shelfId: 's9' }).reason, COMMAND_REASONS.readOnlyFile);
+  }
+  assert.equal(commandState('shelf.clearDeleted', { ...context, snapshot: { shelves: [] } }).reason, COMMAND_REASONS.noDeletedShelves);
+  const published = { ...context, status: 'published', readOnly: true };
+  assert.ok(menuCommands(published, { surface: 'analysis' }).every(entry => entry.enabled));
+  assert.ok(menuCommands(published, { surface: 'auxiliary' }).every(entry => !entry.enabled));
+});
+
 test('画布、清单和命令面板共享目标与只读禁用原因', () => {
   for (const status of ['draft', 'published']) {
     const context = workbench({ status });
@@ -61,18 +106,161 @@ test('右键优先书架，保留多选并按命中对象重建未选中的目�
   const newShelf = menuCommands(context, { surface: 'canvas', shelfId: 's8', regionId: 'r1' });
   assert.deepEqual(choice(newShelf, 'shelf.editCorners').target.shelfIds, ['s8']);
   assert.equal(choice(newShelf, 'shelf.copyBusiness').reason, COMMAND_REASONS.businessCode);
+  assert.equal(choice(newShelf, 'tool.recognition'), undefined);
   const region = menuCommands(context, { surface: 'canvas', regionId: 'r1' });
   assert.equal(choice(region, 'region.png').target.regionId, 'r1');
+  assert.deepEqual(choice(region, 'tool.recognition').target, { regionId: 'r1' });
   const point = [11.3, 12.4];
   const blank = menuCommands(context, { surface: 'canvas', gridPoint: point });
   point[0] = 99;
   assert.deepEqual(choice(blank, 'map.copyWorldPoint').target.gridPoint, [11.3, 12.4]);
+  assert.equal(choice(blank, 'tool.recognition'), undefined);
   assert.equal(commandState('shelf.merge', workbench()).reason, COMMAND_REASONS.twoShelves);
   assert.equal(commandState('shelf.editCorners', workbench({ editor: {} })).reason, COMMAND_REASONS.preview);
 });
 
-test('按动作名和两类编号检索，执行前重验所选版本与书架', () => {
-  let context = workbench({ selectedIds: ['s7'] });
+test('单架菜单提供分节和复制，多选菜单仅对整组提供列数和平移旋转', () => {
+  const singleOnly = ['shelf.removeSection', 'shelf.padSection', 'shelf.duplicate'];
+  const shared = ['shelf.batchColumns', 'shelf.translate', 'shelf.rotate', 'shelf.calibrate'];
+  for (const surface of ['row', 'canvas']) {
+    const target = { surface, shelfId: 's6' };
+    const single = menuCommands(workbench(), target);
+    assert.ok([...singleOnly, ...shared].every(id => choice(single, id).enabled));
+    assert.equal(choice(single, 'shelf.batchColumns').label, '设置列数…');
+    const context = workbench({ selectedIds: ['s6', 's7'] });
+    const multi = menuCommands(context, target);
+    assert.ok(singleOnly.every(id => !choice(multi, id)));
+    assert.equal(choice(multi, 'shelf.batchColumns').label, '批量设置列数…');
+    assert.ok(shared.every(id => choice(multi, id).enabled));
+    for (const id of shared) {
+      assert.deepEqual(choice(multi, id).target.shelfIds, ['s6', 's7']);
+      assert.equal(commandState(id, { ...context, status: 'published' }).reason, COMMAND_REASONS.readOnly);
+    }
+  }
+});
+
+test('区域卡片菜单使用命中的区域，保留全图与选框识别入口', () => {
+  const context = workbench({ selectedRegionId: 'r1' });
+  context.snapshot.regions.push({ id: 'r2', displayCode: 'R002' });
+  const entries = menuCommands(context, { surface: 'region', regionId: 'r2' });
+  assert.deepEqual(entries.map(item => item.id),
+    ['tool.recognition', 'region.businessCode', 'region.boundary', 'region.layout', 'region.png']);
+  assert.deepEqual(choice(entries, 'tool.recognition').target, { regionId: 'r2' });
+  assert.deepEqual(menuCommands(context, { surface: 'region', regionId: 'old' }), []);
+  assert.deepEqual(menuCommands(context, { surface: 'region' }), []);
+  assert.deepEqual(commandState('tool.recognition', context).target, {});
+  const boxCorners = [[1, 1], [1, 2], [3, 2], [3, 1]];
+  assert.deepEqual(commandState('tool.recognition', context, { boxCorners }).target, { boxCorners });
+  assert.equal(choice(menuCommands({ ...context, status: 'published' }, { surface: 'region', regionId: 'r2' }),
+    'tool.recognition').enabled, true);
+});
+
+test('区域建区和整图重新划区从命令面板共享草稿与编辑约束', () => {
+  const ids = ['s6', 's7'];
+  const context = workbench({ selectedIds: ids });
+  const menu = menuCommands(context, { surface: 'canvas', shelfId: 's7' });
+  assert.deepEqual(choice(menu, 'region.fromSelection').target.shelfIds, ids);
+  assert.ok(choice(menu, 'region.fromSelection').enabled);
+  assert.ok(commandState('region.fromSelection', workbench()).enabled);
+  assert.equal(commandState('region.fromSelection', workbench({ selectedIds: [] })).reason, COMMAND_REASONS.shelves);
+  assert.equal(commandState('region.fromSelection', workbench({ selectedIds: ['s9'] })).reason, COMMAND_REASONS.shelves);
+  for (const [id, label] of [
+    ['region.fromSelection', '由所选书架建区'], ['region.regroup', '整图重新划区'],
+  ]) {
+    assert.ok(choice(searchCommands(label, context), id).enabled);
+    for (const [state, reason] of [
+      [{ status: 'published' }, COMMAND_REASONS.readOnly],
+      [{ readOnly: true }, COMMAND_REASONS.readOnlyFile],
+      [{ editor: {} }, COMMAND_REASONS.preview],
+    ]) {
+      assert.equal(commandState(id, workbench(state)).reason, reason);
+    }
+  }
+});
+
+test('区域入口要求有效目标，写入服从版本权限与编辑保存状态', () => {
+  const commandIds = ['region.settings', 'region.businessCode', 'region.boundary', 'region.layout', 'region.orderMenu', 'region.remove'];
+  const context = workbench({ selectedRegionId: 'r1' });
+  for (const id of commandIds) {
+    assert.equal(commandState(id, context).target.regionId, 'r1');
+    assert.equal(commandState(id, context).enabled, true);
+    for (const [patch, reason] of [
+      [{ selectedRegionId: 'old' }, COMMAND_REASONS.region],
+      [{ status: 'published' }, COMMAND_REASONS.readOnly],
+      [{ readOnly: true }, COMMAND_REASONS.readOnlyFile],
+      [{ editor: {} }, COMMAND_REASONS.preview],
+      [{ saveState: 'submitting' }, COMMAND_REASONS.submitting],
+    ]) {
+      assert.equal(commandState(id, { ...context, ...patch }).reason, reason);
+    }
+  }
+  for (const id of ['region.json', 'region.png']) {
+    assert.equal(commandState(id, { ...context, status: 'published', readOnly: true }).enabled, true);
+  }
+});
+
+test('命令面板以 B 面和有效列业务编号定位同一架，另存组合菜单和快捷键共用命令', () => {
+  const context = workbench();
+  Object.assign(context.snapshot.shelves[0], {
+    businessCode: '010101001', businessCodeScheme: 'structured', faceConfig: { a: 4, b: 4 },
+  });
+  for (const query of ['010101002', '010101002003']) {
+    assert.equal(choice(searchCommands(query, context), 'shelf.locate').target.shelfId, 's6');
+  }
+  assert.equal(choice(searchCommands('010101002005', context), 'shelf.locate'), undefined);
+  assert.deepEqual(menuCommands(context, { surface: 'save' }).map(item => item.id), ['draft.save', 'project.saveAs']);
+  assert.ok(commandState('project.saveAs', { ...context, readOnly: true }).enabled);
+  const calls = [];
+  const run = id => calls.push(id);
+  assert.equal(handleWorkbenchKey(key('S', { metaKey: true, shiftKey: true }), { run }), true);
+  assert.equal(handleWorkbenchKey(key('S', { ctrlKey: true, shiftKey: true }), { run, modal: true }), true);
+  assert.deepEqual(calls, ['project.saveAs']);
+});
+
+test('区域顺序菜单根据当前目标和最新顺序禁用边界，锚点命令不列入命令面板', () => {
+  const context = workbench({ selectedRegionId: 'r1' });
+  const ordering = (state, regionId) => menuCommands(state, { surface: 'regionOrder', regionId })
+    .map(entry => [entry.id, entry.target.regionId, entry.reason]);
+  assert.deepEqual(ordering(context), [
+    ['region.moveUp', 'r1', COMMAND_REASONS.firstRegion],
+    ['region.moveDown', 'r1', COMMAND_REASONS.lastRegion],
+  ]);
+  context.snapshot.regions.push({ id: 'r2', displayCode: 'R002' }, { id: 'r3', displayCode: 'R003' });
+  assert.deepEqual(ordering(context), [
+    ['region.moveUp', 'r1', COMMAND_REASONS.firstRegion], ['region.moveDown', 'r1', ''],
+  ]);
+  assert.deepEqual(ordering(context, 'r2'), [['region.moveUp', 'r2', ''], ['region.moveDown', 'r2', '']]);
+  assert.deepEqual(ordering({ ...context, selectedRegionId: 'r3' }), [
+    ['region.moveUp', 'r3', ''], ['region.moveDown', 'r3', COMMAND_REASONS.lastRegion],
+  ]);
+  assert.deepEqual(ordering({ ...context, saveState: 'submitting' }, 'r2'), [
+    ['region.moveUp', 'r2', COMMAND_REASONS.submitting], ['region.moveDown', 'r2', COMMAND_REASONS.submitting],
+  ]);
+  assert.equal(choice(searchCommands('', context), 'region.orderMenu'), undefined);
+  assert.equal(choice(searchCommands('上移', context), 'region.moveUp').reason, COMMAND_REASONS.firstRegion);
+});
+
+test('区域预览显示沿用、新建与删除，空区没有点名变化也会列出', () => {
+  const active = (id, regionId) => ({ id, lifecycle: 'active', regionId });
+  const [kept, empty, unchanged, created] = ['原区', '空区', '未改区域', '新区'].map((name, i) =>
+    ({ id: 'r' + i, displayCode: 'R00' + i, name }));
+  const snapshot = {
+    shelves: [active('s1', kept.id), active('s2', kept.id), active('s3', unchanged.id)],
+    regions: [kept, empty, unchanged],
+  };
+  const changed = { shelves: [active('s1', created.id)], regions: [created], removedRegionIds: [empty.id] };
+  assert.deepEqual(regionPreviewRows(snapshot, changed), [
+    { action: '沿用', region: kept, beforeCount: 2, afterCount: 1 },
+    { action: '新建', region: created, beforeCount: 0, afterCount: 1 },
+    { action: '删除', region: empty, beforeCount: 0, afterCount: 0 },
+  ]);
+  assert.deepEqual(regionPreviewRows(snapshot, changed, true).map(item => item.region.id),
+    [kept.id, unchanged.id, created.id, empty.id]);
+});
+
+test('按动作名和三类编号检索，执行前重验所选版本与书架', () => {
+  const shelfLabels = { byShelf: new Map([['s6', { rackCode: '1区1架' }]]) };
+  let context = workbench({ selectedIds: ['s7'], shelfLabels });
   const calls = [];
   const disabled = [];
   const controller = createCommandController({
@@ -81,12 +269,16 @@ test('按动作名和两类编号检索，执行前重验所选版本与书架',
     onDisabled: reason => disabled.push(reason),
   });
   assert.ok(choice(searchCommands('编辑四角', context), 'shelf.editCorners'));
-  for (const query of ['S006', '2f-006', '２Ｆ－００６']) {
+  assert.equal(choice(searchCommands('书架坐标标准', context), 'shelf.calibrate').label, '书架坐标校准…');
+  assert.equal(choice(searchCommands('保存', context), 'draft.save').label, '保存');
+  assert.equal(choice(searchCommands('', context), 'draft.publish'), undefined);
+  assert.equal(choice(searchCommands('', context), 'map.history'), undefined);
+  for (const query of ['1区1架', '１区１架', 'S006', '2f-006', '２Ｆ－００６']) {
     const found = choice(searchCommands(query, context), 'shelf.editBusiness');
-    assert.equal(found.objectLabel, 'S006 · 2F-006');
+    assert.equal(found.objectLabel, '1区1架 · S006 · 2F-006');
     controller.run(found);
   }
-  assert.deepEqual(calls, ['s6', 's6', 's6']);
+  assert.deepEqual(calls, ['s6', 's6', 's6', 's6', 's6']);
   assert.deepEqual(searchCommands('2F-009', context), []);
   assert.deepEqual(searchCommands('S010', context), []);
   const before = choice(searchCommands('S006', context), 'shelf.editBusiness');
@@ -148,7 +340,7 @@ test('保存草稿按钮与快捷键共享活动编辑器的确认与写入，�
   }]);
   assert.deepEqual(phases, ['submitting', 'saved']);
   assert.equal((await controller.run('draft.save')).alreadySaved, true);
-  assert.match(messages.at(-1), /当前草稿已保存 · 修订 13/);
+  assert.equal(messages.at(-1), '当前已保存');
 });
 
 test('非法编辑先给出反馈，失败写入用同一 mutationId 和载荷重试', async () => {
@@ -213,7 +405,7 @@ test('冲突后要求重新预览，切楼层丢弃旧写入回传的界面状�
   finish({ ok: true, value: { revision: 15 } });
   assert.equal((await pending).code, 'SESSION_EXPIRED');
   assert.deepEqual(save.state, { phase: 'saved', revision: 0 });
-  assert.equal(feedback.includes('草稿已保存 · 修订 15'), false);
+  assert.equal(feedback.includes('已保存'), false);
 });
 
 test('输入框保留编辑键，全局快捷键与 Shift+F10 打开统一入口', () => {

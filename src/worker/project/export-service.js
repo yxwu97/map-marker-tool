@@ -52,9 +52,10 @@ function regionJson(params, context, row) {
   const geometry = snapshotGeometry(snapshot);
   const numbering = computeRegionalNumbering(geometry.regions, geometry.shelves, mapMetrics(parse));
   if (!numbering.ok) throw invalid(numbering.error);
-  const { shelfIds, startRack, endRack } = numbering.byRegion.get(region.id);
-  const start = region.prefix + startRack + '架';
-  const end = region.prefix + endRack + '架';
+  const { shelfIds, startRack, endRack, effectivePrefix } = numbering.byRegion.get(region.id);
+  const prefix = effectivePrefix ?? region.prefix;
+  const start = prefix + startRack + '架';
+  const end = prefix + endRack + '架';
   const range = !shelfIds.length ? '' : startRack === endRack ? start : start + '–' + end;
   const asset = { fileName: row.source_filename, sha256 };
   if (row.legacy_source_id) {
@@ -62,7 +63,8 @@ function regionJson(params, context, row) {
     asset.contentId = 'shelf-review-v1/' + bytes.byteLength + '/' + fnv1a32(bytes);
   }
   const displayCodes = new Map(snapshot.shelves.map(shelf => [shelf.id, shelf.displayCode]));
-  const manifest = buildRegionManifest({ parse, asset, region, shelfIds: shelfIds.map(id => displayCodes.get(id)), range,
+  const manifest = buildRegionManifest({ parse, asset, region: { ...region, prefix },
+    shelfIds: shelfIds.map(id => displayCodes.get(id)), range,
     pngFile: basename(params.path).replace(/\.json$/i, '') + '.png' });
   return Buffer.from(JSON.stringify(manifest, null, 2), 'utf8');
 }

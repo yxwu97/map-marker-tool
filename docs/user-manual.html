@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STCM 地图标注用户手册</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --surface: #f2f6f5;
+      --paper: #fff;
+      --ink: #182b2a;
+      --muted: #475b58;
+      --border: #c9d8d4;
+      --accent: #076c54;
+      --line: #a06413;
+      --mark: #fff0a5;
+      font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface: #111c1c;
+        --paper: #1c2a2b;
+        --ink: #eff8f4;
+        --muted: #bfd0cf;
+        --border: #405b57;
+        --accent: #86dfc0;
+        --line: #ffcf80;
+        --mark: #ffe59a;
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--surface); }
+    [hidden] { display: none !important; }
+    a { color: var(--accent); text-underline-offset: .22em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    h1, h2, h3 { line-height: 1.35; }
+    h1 { margin: 0; font-size: clamp(1.85rem, 5vw, 3rem); }
+    h2 { margin: 0 0 .8rem; font-size: 1.4rem; }
+    h3 { margin: 1.15rem 0 .4rem; font-size: 1.05rem; }
+    p, ul, ol, dl { margin: .65rem 0; }
+    li + li { margin-top: .35rem; }
+    dt { font-weight: 650; margin-top: .7rem; }
+    dd { margin: .2rem 0 .2rem 0; }
+    code, kbd { overflow-wrap: anywhere; padding: .05em .35em; border-radius: .26rem; background: var(--surface); }
+    kbd { border: 1px solid var(--border); white-space: nowrap; }
+    mark { color: #272112; background: var(--mark); border-radius: 2px; }
+    .wrap { width: min(100% - 2rem, 73rem); margin-inline: auto; }
+    .hero { padding: clamp(2.2rem, 6vw, 4.2rem) 0 1.65rem; border-bottom: 1px solid var(--border); background: var(--paper); }
+    .hero p, .search-meta, figcaption, footer { color: var(--muted); }
+    .search { max-width: 44rem; margin-top: 1.35rem; }
+    .search label { display: block; font-weight: 650; margin-bottom: .35rem; }
+    .search-controls { display: flex; gap: .55rem; }
+    .search input, .search button { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--border); border-radius: .45rem; padding: .45rem .65rem; }
+    .search input { width: 100%; min-width: 0; }
+    .search button { flex: none; cursor: pointer; }
+    .search-meta { min-height: 1.7em; margin-bottom: 0; font-size: .88rem; }
+    .layout { display: grid; grid-template-columns: minmax(10rem, .55fr) minmax(0, 2.5fr); gap: 1.25rem; align-items: start; padding: 1.25rem 0; }
+    nav, .chapter, .faq { border: 1px solid var(--border); border-radius: .65rem; background: var(--paper); }
+    nav { padding: 1rem; position: sticky; top: 1rem; }
+    nav h2 { font-size: 1rem; }
+    nav ul { margin: 0; padding: 0; list-style: none; }
+    nav a { display: block; }
+    .chapter, .faq { padding: clamp(1rem, 3vw, 1.8rem); margin-bottom: 1rem; scroll-margin-top: 1rem; }
+    .faq article + article { border-top: 1px solid var(--border); margin-top: .9rem; padding-top: .4rem; }
+    .diagram { margin: 1rem 0; padding: .8rem; background: var(--surface); border: 1px solid var(--border); border-radius: .45rem; }
+    .diagram svg { display: block; width: 100%; max-width: 36rem; height: auto; color: var(--accent); }
+    .diagram text { fill: var(--ink); font: 14px system-ui, sans-serif; }
+    .diagram figcaption { font-size: .9rem; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: .44rem .65rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    thead th { background: var(--surface); }
+    .icons td:first-child { width: 8.5rem; white-space: nowrap; }
+    .icons svg { width: 1.6rem; height: 1.6rem; color: var(--accent); display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    footer { padding: .25rem 0 1.6rem; font-size: .9rem; }
+    @media (max-width: 46rem) {
+      .layout { grid-template-columns: 1fr; }
+      nav { position: static; }
+      nav ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem .7rem; }
+      nav li + li { margin: 0; }
+      th, td { padding-inline: .35rem; }
+    }
+    @media print {
+      :root { color-scheme: light; --surface: #fff; --paper: #fff; --ink: #000; --muted: #333; }
+      .search, nav { display: none; }
+      .layout { display: block; }
+      .chapter, .faq { border: 0; padding: .5rem 0; }
+      h2, h3, figure, tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <h1>STCM 地图标注用户手册</h1>
+      <p>适用版本 1.0.10 · 本机离线使用</p>
+      <div class="search" role="search" aria-label="手册搜索">
+        <label for="manual-search">搜索功能、快捷键或常见问题</label>
+        <div class="search-controls">
+          <input id="manual-search" type="search" autocomplete="off" aria-controls="manual-content" placeholder="例如 业务编号、另存为、比例尺寸">
+          <button id="clear-search" type="button" hidden>清空</button>
+        </div>
+        <p id="search-status" class="search-meta" role="status">输入关键词搜索，按 Esc 清空。</p>
+      </div>
+    </div>
+  </header>
+  <div class="wrap layout">
+    <nav aria-label="手册目录">
+      <h2>目录</h2>
+      <ul>
+        <li><a href="#start">快速上手</a></li>
+        <li><a href="#projects">项目工作台</a></li>
+        <li><a href="#basemaps">底图、显示与比例尺寸</a></li>
+        <li><a href="#toolbar">地图工具栏</a></li>
+        <li><a href="#recognition">识别与校验</a></li>
+        <li><a href="#shelves">书架精细编辑</a></li>
+        <li><a href="#shelf-calibration">书架坐标校准</a></li>
+        <li><a href="#regions">区域、跨区编号与业务编号</a></li>
+        <li><a href="#delivery">保存、另存为、备份与导出</a></li>
+        <li><a href="#shortcuts">快捷键</a></li>
+        <li><a href="#faq">常见问题 FAQ</a></li>
+      </ul>
+    </nav>
+    <main id="manual-content">
+      <p id="no-results" hidden>没有找到匹配内容。试试“换底图”“列数”或“导出”等功能名称。</p>
+      <section class="chapter" id="start" data-search>
+        <h2>快速上手</h2>
+        <p>在离线地图上识别、复核和标注书架与区域。一个 <code>.mapproject</code> 项目文件可存放多个楼层的底图、标注和校准数据。</p>
+        <ol>
+          <li>在地图标注工作台点击<strong>新建项目</strong>，输入名称，确认保存目录并创建。已有文件可用<strong>打开项目</strong>加载。</li>
+          <li>点击<strong>导入底图…</strong>，选择 STCM 或 STCMX 文件，检查解析信息和检测数量，再确认导入。</li>
+          <li>从地图或右侧清单选择书架。用<strong>识别与校验</strong>复核候选，用书架右键菜单调整四角、编号或归属区域。</li>
+          <li>按 <kbd>⌘S</kbd> 或 <kbd>Ctrl+S</kbd> 保存当前编辑。用顶部<strong>导出</strong>菜单取得成果，或在侧栏的<strong>工具</strong>中制作项目备份。</li>
+        </ol>
+        <p>点击桌面端右上角<strong>用户手册</strong>可再次打开本页。点击<strong>版本号</strong>可查看更新记录、打开用户手册，以及复制或打开项目 GitHub 地址。</p>
+      </section>
+      <section class="chapter" id="projects" data-search>
+        <h2>地图标注工作台</h2>
+        <ol>
+          <li>点击<strong>打开项目</strong>旁的<strong>默认位置设置</strong>图标，查看当前保存目录。初始位置是本机文档目录下的 <code>地图标注项目</code>。</li>
+          <li>点击<strong>选择位置…</strong>选定文件夹。随后使用<strong>新建项目</strong>，输入项目名称并点击<strong>创建项目</strong>。应用会在该目录直接写入 <code>项目名称.mapproject</code> 并打开。</li>
+          <li>同名文件已存在时请改用其他项目名，或从<strong>打开项目</strong>进入已有项目。</li>
+        </ol>
+        <h3>最近项目</h3>
+        <p>全宽的最近项目清单显示项目名、文件名、路径和最近打开时间。点击路径可在系统文件管理器中定位项目文件。点击<strong>删除</strong>后可仅移除记录，或勾选<strong>同时删除本地项目文件（不可恢复）</strong>。先关闭项目才能删除正在使用的文件。</p>
+        <p>点击工作台右下角的<strong>远望谷（宁波）文化科技有限公司</strong>，可用系统默认浏览器打开远望谷官网。</p>
+      </section>
+      <section class="chapter" id="basemaps" data-search>
+        <h2>底图与显示</h2>
+        <h3>导入楼层底图</h3>
+        <p>在项目地图栏点击<strong>导入底图…</strong>。选择 <code>.stcm</code> 或 <code>.stcmx</code> 文件，填写地图名称和可选楼层标识。核对栅格尺寸、分辨率、原点及检测候选后点击<strong>确认导入底图</strong>。按楼层重复导入可在同一项目内维护多张地图。</p>
+        <h3>显示设置和栅格对齐</h3>
+        <p>打开<strong>显示设置</strong>可切换配色、镜像、翻转和旋转。底图错行或有周期性条纹时，打开<strong>栅格对齐</strong>，预览并比对栅格偏移，再应用合适的结果。屏幕上的栅格坐标和世界坐标可在底部状态栏核对。</p>
+        <h3>视图与坐标比例尺寸</h3>
+        <p>打开底图后，点击状态栏坐标值或画布右下角的比例尺，打开<strong>比例尺寸与坐标关系</strong>。面板分别显示 X、Y 每个栅格对应的米数、毫米数与每米栅格数。例如分辨率为 <code>0.05 m</code> 时，1 格等于 <code>50 mm</code>，1 米等于 20 格。</p>
+        <ul>
+          <li>世界坐标（m）= 底图原点 + 栅格坐标 × 对应轴的每格米数。</li>
+          <li>导出坐标（m）= 世界坐标 + 导出偏移。面板中可以核对当前 X/Y 原点和偏移值。</li>
+          <li>面板显示底图的总格数与实际长宽，以及当前缩放比例下屏幕 1 px 和比例尺标尺代表的物理尺寸。</li>
+        </ul>
+        <h3>更换底图与恢复</h3>
+        <ol>
+          <li>选中楼层，在底图信息下点击<strong>更换底图…</strong>并选择文件。</li>
+          <li>比较两张底图的基准。基准一致时可选择继承标注，其他情况可用<strong>不继承，重新识别</strong>，检查新版底图和候选后确认更换。</li>
+          <li>需要撤回换图时，使用更换成功提示中的恢复按钮，或再次打开换图界面选择<strong>恢复上次换图前数据</strong>。恢复点包含原底图、标注及坐标校准。</li>
+        </ol>
+      </section>
+      <section class="chapter" id="toolbar" data-search>
+        <h2>地图工具栏</h2>
+        <p>将鼠标停在图标上可立即查看名称。工具暂不可用时，提示同时说明当前条件，例如需先选择一架书架。</p>
+        <div class="table-scroll">
+          <table class="icons">
+            <thead><tr><th scope="col">按钮</th><th scope="col">名称</th><th scope="col">用途</th></tr></thead>
+            <tbody>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l15 9-7 1-3 7z"/></svg></td><th scope="row">选择</th><td>点选书架，或从空白处拖框选择。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20m-10-10h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/></svg></td><th scope="row">平移</th><td>拖动地图视口。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5m4-7h8v8H8z"/></svg></td><th scope="row">框选识别</th><td>圈定要扫描的底图范围。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12H3zM12 9v6m-3-3h6"/></svg></td><th scope="row">手工补建</th><td>以三点绘制书架，也可确认基准架后连续复制。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5l14-2 3 13-12 5-5-6z"/></svg></td><th scope="row">绘制区域</th><td>逐点绘制多边形，或拖拽矩形。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10m3 3v10m-3 3H7m-3-3V7M2 2h4v4H2zm16 0h4v4h-4zM2 18h4v4H2zm16 0h4v4h-4z"/></svg></td><th scope="row">编辑四角</th><td>调整所选书架的四个顶点。</td></tr>
+              <tr><td>测量分析 ▾</td><th scope="row">测量分析</th><td>打开距离、面积或角度测量。</td></tr>
+              <tr><td>添加辅助 ▾</td><th scope="row">添加辅助</th><td>绘制辅助点、线、矩形或圆。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4H4v2m14-2h2v2m0 12v2h-2m-12 0H4v-2m6-8 2-2v8m-2 0h4"/></svg></td><th scope="row">四角编号</th><td>显示或隐藏选中书架的顶点名称。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16l8-8m-5 0h5v5"/></svg></td><th scope="row">四角坐标</th><td>显示或隐藏书架四角坐标面板。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5zm-9 9 9 5 9-5m-18 4 9 5 9-5"/></svg></td><th scope="row">辅助图层</th><td>显示或隐藏已保存的辅助图形。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4l-5 5 5 5M3 9h11a6 6 0 0 1 0 12h-3"/></svg></td><th scope="row">撤销</th><td>回退上一项可撤销操作。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4l5 5-5 5m5-5H10a6 6 0 0 0 0 12h3"/></svg></td><th scope="row">重做</th><td>重新应用刚撤销的操作。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 7m-2-7V6m0 5h5m3-4v5l3 2"/></svg></td><th scope="row">操作记录</th><td>查看已保存、当前和待重做的操作。</td></tr>
+              <tr><td><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg></td><th scope="row">显示设置</th><td>打开显示与解析设置。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>滚轮缩放，<strong>适配</strong>回到整图。按住空格在地图上拖动可临时平移，双击右侧书架行可定位该架。</p>
+        <p>测量时按浮动面板提示选取端点、顶点或角点，可复制结果。辅助图形确认添加后保存到当前地图，隐藏图层可让画面更清晰。</p>
+      </section>
+      <section class="chapter" id="recognition" data-search>
+        <h2>自动识别与校验</h2>
+        <ol>
+          <li>在工具侧栏打开<strong>识别与校验</strong>，选择整图或区域。局部识别可直接点<strong>框选识别</strong>后在地图上拖框。</li>
+          <li>按底图特征选取识别方式。遇到由不连续点列勾画的书架，可查看断续点列识别的适用说明和结果证据。</li>
+          <li>在<strong>新候选</strong>中对照地图预览外框，必要时调整候选四角，再选中要添加的对象。存疑候选可逐条检查。</li>
+          <li>在<strong>校验问题</strong>中定位边界、归属和几何问题。处理后再次识别或校验，确认当前地图数据。</li>
+        </ol>
+      </section>
+      <section class="chapter" id="shelves" data-search>
+        <h2>书架精细编辑</h2>
+        <p>从地图或右侧书架清单点选对象。按住 <kbd>⌘</kbd> 或 <kbd>Ctrl</kbd> 点选可切换个别对象，按住 <kbd>Shift</kbd> 可在清单中连选，在地图上可追加选择。</p>
+        <h3>编辑四角</h3>
+        <ol>
+          <li>选中单架，点<strong>编辑四角</strong>或按 <kbd>F2</kbd>。四个顶点会高亮，当前顶点与鼠标悬停光环单独标识。编号显示在顶点外侧。</li>
+          <li>拖动控制点缩放或修整书架。可勾选书架直角、对边或邻边平行、X/Y 等值吸附并观察导引线。按住 <kbd>Alt</kbd>（macOS 上的 <kbd>⌥</kbd>）可临时暂停吸附。</li>
+          <li>精确调点时可直接输入节点 CSV 的 X/Y 米制坐标。<strong>收起点位</strong>可为地图让出空间，展开或折叠状态会记住。</li>
+          <li>点击<strong>保存几何修改</strong>确认。切换到另一架时，按提示处理当前未保存修改。</li>
+        </ol>
+        <figure class="diagram">
+          <svg viewBox="0 0 380 115" role="img" aria-label="四角编辑示意。四点位于外框角落，选中点外围有光环，点名位于外侧。">
+            <rect x="135" y="35" width="153" height="51" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M274 35v14h14" fill="none" stroke="var(--line)" stroke-width="2"/>
+            <g fill="currentColor"><circle cx="135" cy="35" r="5"/><circle cx="135" cy="86" r="5"/><circle cx="288" cy="86" r="5"/></g>
+            <circle cx="288" cy="35" r="6" fill="var(--line)"/><circle cx="288" cy="35" r="12" fill="none" stroke="var(--line)" stroke-width="2"/>
+            <text x="125" y="21" text-anchor="end">1区3架A面1列S</text>
+            <text x="306" y="20">悬停点</text>
+            <text x="211" y="108" text-anchor="middle">书架外框</text>
+          </svg>
+          <figcaption>点名位于外侧。直角导引线和悬停光环帮助判断当前正在调整的点。</figcaption>
+        </figure>
+        <h3>改变位置、节与列数</h3>
+        <dl>
+          <dt>平移、旋转与复制</dt><dd>选择一架或多架后，用右键菜单的书架平移或旋转查看变换预览。单架可用复制书架生成新的对象。需要手动指定成排参数时，用<strong>成组排布…</strong>。</dd>
+          <dt>移除节与节补齐</dt><dd>单选后打开对应命令。在节示意图中选择要移除的列或要补齐的端部，检查几何和点名变化。视操作使用保留节序号或合并书架选项。</dd>
+          <dt>设置列数</dt><dd>单架或多架同列数会预填共同值。各架列数不同会显示分布并留空。旧数据中 A/B 面列数不同的书架会显示两面列数。输入正整数并核对变更预览后保存。</dd>
+          <dt>编号和属性</dt><dd>用<strong>编辑编号、区域与 A/B 面…</strong>调整业务编号、架号、起始列号、归属区域和书架面型。顶点名称遵循 <code>区域＋架号＋架＋A/B面＋列号＋列＋S/E</code>，例如 <code>1区3架A面1列S</code>。</dd>
+        </dl>
+      </section>
+      <section class="chapter" id="shelf-calibration" data-search>
+        <h2>书架坐标校准</h2>
+        <p>单选或多选书架，右键点击<strong>书架坐标校准…</strong>，也可在命令面板搜索“书架坐标标准”。浮动面板可拖动。继续缩放、平移或切换书架选择时，建议和预览会随所选对象更新。</p>
+        <dl>
+          <dt>书架矩形化</dt><dd>检查四角是否近似直角、对边是否等长。勾选后将歪斜四边形调整为保持中心和主方向的矩形。</dd>
+          <dt>多架平行平移</dt><dd>比较多架长边的方向偏差。选择基准架后，其他架可统一到该方向，并与其余选项产生的位移配合。</dd>
+          <dt>等通道间距</dt><dd>使用相邻书架外缘之间的真实净距，适用于进深不相同的书架。可输入目标净距（mm）。识别到跳过的排位时，保留中间空缺。</dd>
+          <dt>同宽同长与对齐</dt><dd>可独立控制是否统一尺寸，并检查起端、末端、中心的正交对齐方式，或按现有斜线趋势对齐。需要保留纵向偏移时，选择保持原偏移。</dd>
+          <dt>统一列数</dt><dd>查看当前列数分布和建议的共识列数。可输入正整数覆盖建议，提交后同时更新四角点名。</dd>
+        </dl>
+        <figure class="diagram">
+          <svg viewBox="0 0 380 130" role="img" aria-label="不连续书架校准示意。选择第一、二、四排，第三排保留。每条通道净距从相邻书架边缘测量。">
+            <g fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="45" y="15" width="245" height="13"/><rect x="45" y="40" width="245" height="13"/>
+              <rect x="45" y="65" width="245" height="17" stroke-dasharray="5 4"/><rect x="45" y="94" width="245" height="21"/>
+              <path d="M24 28v12m-5-12h10m-10 12h10M24 53v12m-5-12h10m-10 12h10M24 82v12m-5-12h10m-10 12h10" stroke="var(--line)"/>
+            </g>
+            <text x="300" y="27">第 1 排</text><text x="300" y="52">第 2 排</text>
+            <text x="300" y="78">保留第 3 排</text><text x="300" y="110">第 4 排</text>
+          </svg>
+          <figcaption>通道净距量到相邻架的边缘。跳过第三排时，第二排至第四排间保留第三排及其两侧通道。</figcaption>
+        </figure>
+        <p>仅选择两架且缺少邻架或节距参考时，默认保持原排位。需要主动调整时再勾选等通道间距，填入净距和槽位数。</p>
+        <p>琥珀色虚线标示原位，青绿色框标示建议位置。先消除越界或选中架间重叠等错误，再点击<strong>应用校准建议</strong>。<strong>撤销本次校准</strong>仅在该次校准仍是最后一项已保存操作时可用。</p>
+      </section>
+      <section class="chapter" id="regions" data-search>
+        <h2>区域、跨区编号与业务编号</h2>
+        <ol>
+          <li>用<strong>绘制区域</strong>手工画边界，或多选书架后选择<strong>由所选书架建区</strong>。</li>
+          <li>在区域清单打开<strong>区域设置…</strong>，确认名称、前缀、编号起点和排列方向。使用<strong>区域独立</strong>时填写本区起始架号。使用<strong>跨区接续</strong>时选择源区域，本区沿用源区编号前缀并接续其架号。</li>
+          <li>保存前核对归属和点名预览。自动生成边界会随归属变动而更新。区域可有交叠，需要检查同一书架是否完整落入多个区域，以及正式顶点名称是否重复。</li>
+        </ol>
+        <h3>12 位业务编号规则</h3>
+        <p>完整编号由馆（2 位）、楼（2 位）、区（2 位）、架（3 位）、列（3 位）依次组成。例如 <code>01-01-01-001-003</code> 写作 <code>010101001003</code>，表示 <code>010101</code> 区域的 <code>001</code> 业务架第 <code>003</code> 列。业务架号对应书架的一个有效面。</p>
+        <ol>
+          <li>书架默认为双面。靠墙书架可在单架属性中选择<strong>单面书架（仅 A 面）</strong>或<strong>单面书架（仅 B 面）</strong>。多选后可用<strong>批量设置单/双面…</strong>统一设置。</li>
+          <li>在右侧<strong>区域</strong>页签选中目标区域，点击<strong>业务编号…</strong>。输入 6 位馆楼区编号，或分别填写馆、楼、区。起始业务架号默认是 <code>001</code>。</li>
+          <li>核对预览并确认。应用按照区域内的排号顺序更新有效书架。双面书架的 B 面比 A 面的业务架号大 1，单面书架只占 1 个业务架号。例如双面、单面、双面依次占用 <code>001/002</code>、<code>003</code>、<code>004/005</code>。</li>
+          <li>需要单独改号时，打开书架属性。区域已有 6 位编号时，可填写 3 位起始业务架号。遇到编号冲突或有效面末列超出 <code>999</code> 时，按提示调整对应书架和面。确认后可用撤销和重做核对变更。</li>
+        </ol>
+        <p>书架清单的业务编号列显示 A 面或唯一有效面的 9 位编号。在书架属性和四角详情中可查看有效面的 9 位编号及 12 位列号范围。在书架筛选框或命令面板输入任一有效面的 9 位编号，或输入完整的 12 位列号，可定位相应书架。</p>
+        <p>旧项目中的业务编号按原文本保留，包括旧有的 9 位纯数字编号。通过区域赋码或单架明确采用新规则后，应用会生成相应的面级和列级编号。</p>
+      </section>
+      <section class="chapter" id="delivery" data-search>
+        <h2>保存、另存为、备份与导出</h2>
+        <p>在编辑器完成修改后点击<strong>保存</strong>或相应确认按钮，顶部会显示已保存状态。需要回看变更时，打开操作记录。关闭或切换项目之前若出现确认提示，按需保存或取消当前编辑。</p>
+        <h3>另存为新项目</h3>
+        <p>打开顶部<strong>保存</strong>右侧的下拉菜单，选择<strong>另存为…</strong>，或按 <kbd>⌘⇧S</kbd> / <kbd>Ctrl+Shift+S</kbd>。按提示处理未确认编辑后，选择新 <code>.mapproject</code> 文件的位置和名称。</p>
+        <p>副本通过校验后，当前窗口会切换到新文件，沿用当前楼层、缩放和镜像视角。切换后的编辑保存到副本。若所选目标已在应用中打开，请选择其他位置或文件名。</p>
+        <h3>备份项目</h3>
+        <p>在侧栏<strong>工具</strong>里选<strong>备份项目…</strong>，选择保存位置并等待校验。备份完成后，当前窗口继续使用原项目。换机时拷贝校验通过的 <code>.mapproject</code> 文件，在另一台电脑的工作台选择<strong>打开项目</strong>核对楼层和标注。</p>
+        <h3>四类成果</h3>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">导出项</th><th scope="col">用途</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">节点 CSV</th><td>导出当前地图的书架顶点名称和米制坐标，用于下游系统。使用固定列结构，顶点名称使用系统架号，例如 <code>1区3架A面1列S</code>。需要坐标偏移时，先做导出坐标校准。</td></tr>
+              <tr><th scope="row">整图 PNG</th><td>输出整张底图和标注，供检查与共享。</td></tr>
+              <tr><th scope="row">区域 JSON</th><td>选择区域后输出其范围、编号和底图元数据。</td></tr>
+              <tr><th scope="row">区域裁图 PNG</th><td>选择区域后输出裁图，可与对应的区域 JSON 配合使用。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>在工具侧栏选择<strong>导出坐标校准</strong>，用实测参考点核对坐标偏差，或在没有实测点时人工核对代表坐标。保存校准后再导出节点 CSV。需要调整书架几何位置时使用<strong>书架坐标校准</strong>。</p>
+      </section>
+      <section class="chapter" id="shortcuts" data-search>
+        <h2>快捷键</h2>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">按键</th><th scope="col">动作</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd></td><td>搜索命令、书架编号或业务编号。</td></tr>
+              <tr><td><kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd></td><td>保存当前编辑。</td></tr>
+              <tr><td><kbd>⌘⇧S</kbd> / <kbd>Ctrl+Shift+S</kbd></td><td>另存为新项目并切换到副本。</td></tr>
+              <tr><td><kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></td><td>撤销。</td></tr>
+              <tr><td><kbd>⌘⇧Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>重做。</td></tr>
+              <tr><td><kbd>F2</kbd></td><td>打开单架的编辑四角。</td></tr>
+              <tr><td><kbd>Enter</kbd></td><td>在画布选中单架时确认复核并定位下一件。</td></tr>
+              <tr><td><kbd>Shift+F10</kbd></td><td>打开当前聚焦行的上下文菜单。</td></tr>
+              <tr><td><kbd>Esc</kbd></td><td>关闭菜单、退出活动编辑或清除选择，视当前焦点而定。</td></tr>
+              <tr><td><kbd>空格</kbd>＋拖动</td><td>按住空格在地图画布上临时平移。</td></tr>
+              <tr><td><kbd>Alt</kbd> / <kbd>⌥</kbd>＋拖动</td><td>编辑四角时临时暂停吸附。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="faq" id="faq" aria-labelledby="faq-heading">
+        <h2 id="faq-heading">常见问题 FAQ</h2>
+        <article data-search><h3>如何修改新建项目的默认保存目录？</h3><p>在项目工作台点<strong>默认位置设置</strong>，再点<strong>选择位置…</strong>选定文件夹。随后新建的项目会保存到新位置，已有项目仍保留原路径。</p></article>
+        <article data-search><h3>删除最近项目会删除本地项目文件吗？</h3><p>默认仅移除列表记录。勾选<strong>同时删除本地项目文件（不可恢复）</strong>并确认后才会删除磁盘文件。处理前可点击最近项目的路径核对文件。</p></article>
+        <article data-search><h3>创建项目时提示同名文件已存在怎么办？</h3><p>修改新项目名称，或在工作台打开该目录中的现有项目。</p></article>
+        <article data-search><h3>旧项目或换机备份如何打开？</h3><p>从工作台选择<strong>打开项目</strong>，选中旧的 <code>.mapproject</code> 或校验通过的备份。正常可写打开时，历史地图会自动进入可编辑状态。</p></article>
+        <article data-search><h3>另存为与备份项目有什么区别？</h3><p><strong>另存为…</strong>生成项目副本并切换窗口，后续编辑写入副本。<strong>备份项目…</strong>生成备份文件，当前窗口继续编辑原项目。</p></article>
+        <article data-search><h3>如何给靠墙单面书架排业务编号？</h3><p>按实际使用的一面选择仅 A 面或仅 B 面。在右侧<strong>区域</strong>页签选择<strong>业务编号…</strong>并核对排号预览，每架单面书架占用一个业务架号。</p></article>
+        <article data-search><h3>为什么书架清单显示 9 位业务编号而完整编号是 12 位？</h3><p>前 9 位定位一个有效面，后 3 位定位该面的一列。清单显示 A 面或唯一有效面的编号。四角详情会列出各有效面的列号范围。</p></article>
+        <article data-search><h3>如何查看底图的比例尺寸？</h3><p>点击状态栏坐标值或画布右下角比例尺。<strong>比例尺寸与坐标关系</strong>可核对每格物理尺寸、地图实际长宽和屏幕像素对应的尺寸。</p></article>
+        <article data-search><h3>换底图后怎么找回原来的手工标注？</h3><p>在更换底图界面选择<strong>恢复上次换图前数据</strong>，或使用换图成功提示的恢复按钮。恢复后可核对原底图、书架、区域和校准数据。</p></article>
+        <article data-search><h3>编辑四角时怎样临时关闭吸附？</h3><p>按住 <kbd>Alt</kbd> 或 <kbd>⌥</kbd> 拖动顶点。松开按键后，勾选的直角、对边平行和等值吸附会重新生效。</p></article>
+        <article data-search><h3>设置列数为什么显示空白？</h3><p>所选书架的列数不同，或老数据中单架 A/B 面列数不同。先核对列数说明，再填写希望统一的正整数。</p></article>
+        <article data-search><h3>不连续书架怎样校准等间距？</h3><p>打开<strong>书架坐标校准</strong>并查看跳排证据。有邻架或稳定的典型净距作为参考时，预览会保留缺失排位。仅两架且证据不足时如需移动，可手动指定净距和槽位数，再核对预览。</p></article>
+        <article data-search><h3>为什么撤销本次校准按钮不可用？</h3><p>该按钮要求最近一次操作仍是面板刚提交的校准。后续编辑已保存时，通过操作记录查看顺序，并按需逐步撤销。</p></article>
+        <article data-search><h3>系统提示顶点重名，怎样排查冲突？</h3><p>根据提示中的区域和书架定位两处对象，比较前缀、有效架号、A/B 面、起始列号和跨区接续规则。修改后检查四角编号预览，确认各正式点名唯一再保存。</p></article>
+        <article data-search><h3>底图有条纹或坐标看起来不对怎么办？</h3><p>条纹或错行可用<strong>栅格对齐</strong>比较偏移。若画面正常而导出的 CSV 坐标存在整体偏差，使用<strong>导出坐标校准</strong>核对控制点。若单独书架斜歪，使用<strong>书架坐标校准</strong>检查外框。</p></article>
+        <article data-search><h3>怎样导出区域成果和整图？</h3><p>选中区域后可导出区域 JSON 与区域裁图 PNG。整图 PNG 或节点 CSV 可从上方导出菜单直接输出当前地图，完成后可定位文件。</p></article>
+      </section>
+    </main>
+  </div>
+  <footer class="wrap">远望谷（宁波）文化科技有限公司</footer>
+  <script>
+    const search = document.querySelector('#manual-search');
+    const clear = document.querySelector('#clear-search');
+    const status = document.querySelector('#search-status');
+    const faq = document.querySelector('#faq');
+    const units = [...document.querySelectorAll('[data-search]')].map(node => ({
+      node, text: node.textContent.toLocaleLowerCase(),
+    }));
+
+    function unmark(root) {
+      for (const mark of root.querySelectorAll('mark')) mark.replaceWith(mark.textContent);
+      root.normalize();
+    }
+
+    function highlight(root, pattern) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const texts = [];
+      while (walker.nextNode()) {
+        if (!walker.currentNode.parentElement.closest('svg')) texts.push(walker.currentNode);
+      }
+      for (const node of texts) {
+        const matches = [...node.data.matchAll(pattern)];
+        if (!matches.length) continue;
+        const fragment = document.createDocumentFragment();
+        let end = 0;
+        for (const match of matches) {
+          const mark = document.createElement('mark');
+          mark.textContent = match[0];
+          fragment.append(node.data.slice(end, match.index), mark);
+          end = match.index + match[0].length;
+        }
+        fragment.append(node.data.slice(end));
+        node.replaceWith(fragment);
+      }
+    }
+
+    function filterManual() {
+      const terms = [...new Set(search.value.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean))]
+        .sort((a, b) => b.length - a.length);
+      const pattern = terms.length
+        ? new RegExp(terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu') : null;
+      let hits = 0;
+      for (const { node, text } of units) {
+        unmark(node);
+        node.hidden = !terms.every(term => text.includes(term));
+        if (node.hidden) continue;
+        hits += 1;
+        if (pattern) highlight(node, pattern);
+      }
+      faq.hidden = !faq.querySelector('article:not([hidden])');
+      for (const link of document.querySelectorAll('nav a')) {
+        link.parentElement.hidden = document.getElementById(link.hash.slice(1)).hidden;
+      }
+      document.querySelector('#no-results').hidden = hits > 0;
+      clear.hidden = !search.value;
+      status.textContent = terms.length ? `找到 ${hits} 项章节或常见问题。` : '输入关键词搜索，按 Esc 清空。';
+    }
+
+    function resetSearch() {
+      search.value = '';
+      filterManual();
+      search.focus();
+    }
+
+    search.addEventListener('input', filterManual);
+    clear.addEventListener('click', resetSearch);
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || !search.value) return;
+      event.preventDefault();
+      resetSearch();
+    });
+  </script>
+</body>
+</html>

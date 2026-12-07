@@ -4,14 +4,19 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   classifyLocalShelfFits, computeRegionalNumbering, copyShelfRectangle,
-  describeShelfNodes, describeSnapshotNodes, detectBaseShelves, detectShelfCandidates,
-  drawShelfRectangle, hitQuad, layoutShelves, loadAutoSparseShelves, mergedCorners,
+  describeShelfLabels, describeShelfNodes, describeSnapshotNodes, detectBaseShelves, detectShelfCandidates,
+  drawShelfRectangle, findRegionShelfConflicts, hitQuad, layoutShelves, loadAutoSparseShelves,
+  matchRegroupedRegions, mergedCorners,
   orderRegionShelves, planRegionMutation, quadCenter, quickLayoutOptions, runLocalFit,
   shelvesInBox, suppressUnrecordedSparseShelves, twiceArea,
 } from '../../src/shared/annotations/index.js';
 import {
   applyVerifiedShelfBounds, applyVerifiedShelfNaming,
 } from '../../src/legacy/verifiedPresets.js';
+import {
+  calibratedCornerCoordinates, cornerGridAxis, formatCornerCoordinates, formatNumberingChange,
+  geometryCornerName, shelfCornerName,
+} from '../../src/renderer/workbench/views/shelf-corners.js';
 
 const map = {width: 900, height: 800, resX: 0.05, resY: 0.08};
 const toGrid = ([x, y]) => [x / map.resX, y / map.resY];
@@ -190,6 +195,120 @@ test('空区域不推进接续编号，重复前缀和超范围末号均被拦�
   assert.match(computeRegionalNumbering(unsupported, shelves, map).error, /编号规则无效/);
 });
 
+test('书架标签按实际排号标注四角的面、端别和节数，反转后与导出点名一致', () => {
+  const first = { ...rack('named', 10, 16), naming: { edge: 0, start: 1, a: 4, b: 5 } };
+  const pending = rack('pending', 10, 12);
+  const unassigned = { ...rack('unassigned', 22, 12), displayCode: 'S003', naming: first.naming };
+  const shelves = [first, pending, unassigned];
+  const region = { ...defaultRule, id: 'r1', prefix: '1区', shelfIds: [first.id, pending.id] };
+  for (const reverse of [false, true]) {
+    const regions = [reverse ? { ...region, columnOrder: 'rtl', rowOrder: 'btt' } : region];
+    const labels = describeShelfLabels(regions, shelves, map);
+    assert.ok(labels.ok, labels.error);
+    assert.deepEqual(labels.byRegion.get('r1'), {
+      startRack: 1, endRack: 2, shelfIds: reverse ? [pending.id, first.id] : [first.id, pending.id],
+      effectiveStartRack: 1, effectivePrefix: '1区', continueFromRegionId: null,
+    });
+    const named = labels.byShelf.get(first.id);
+    assert.equal(named.rackCode, reverse ? '1区2架' : '1区1架');
+    assert.equal(named.aEdge, reverse ? 2 : 0);
+    assert.deepEqual([named.aColumns, named.bColumns], reverse ? [5, 4] : [4, 5]);
+    assert.equal(named.columnsConfirmed, true);
+    const faces = reverse ? ['B', 'B', 'A', 'A'] : ['A', 'A', 'B', 'B'];
+    assert.deepEqual(named.corners.map(corner => corner.face), faces);
+    assert.deepEqual(named.corners.map(corner => corner.end), ['E', 'S', 'E', 'S']);
+    assert.deepEqual(named.corners.map(corner => corner.gridXY), first.corners);
+    const automatic = labels.byShelf.get(pending.id);
+    assert.equal(automatic.columnsConfirmed, true);
+    assert.deepEqual([automatic.aColumns, automatic.bColumns], [6, 6]);
+    assert.deepEqual(automatic.corners.map(corner => corner.face), faces);
+    const slots = reverse ? ['B面6列E', 'B面1列S', 'A面1列S', 'A面6列E']
+      : ['A面1列S', 'A面6列E', 'B面6列E', 'B面1列S'];
+    assert.deepEqual(automatic.corners.map(corner => corner.displayName),
+      slots.map(slot => automatic.rackCode + slot));
+    const free = labels.byShelf.get(unassigned.id);
+    assert.deepEqual([free.regionId, free.rackCode, free.aEdge], [null, null, null]);
+    assert.ok(free.corners.every(corner => corner.face === null && corner.end === null && !corner.formal));
+    assert.equal(shelfCornerName(free, 0), '未归区 · 点名待确认');
+    const exported = describeShelfNodes(regions, shelves, map);
+    for (const { shelfId, nodes } of exported.shelves) {
+      for (const [slot, node] of nodes.entries()) {
+        const shelfLabel = labels.byShelf.get(shelfId);
+        const { face, end, ...label } = shelfLabel.corners[node.cornerIndex];
+        assert.deepEqual(label, node);
+        if (shelfLabel.regionId) assert.deepEqual([face, end], [slot < 2 ? 'A' : 'B', slot % 2 ? 'E' : 'S']);
+        if (node.formal) {
+          assert.equal(shelfCornerName(shelfLabel, node.cornerIndex), node.displayName);
+        }
+      }
+    }
+  }
+});
+
+test('编号预览按 A/B 面的 S/E 槽位显示点名，区分同名自定义区域和未归区', () => {
+  const group = '未分配区域';
+  const record = suffixes => ({ group, displayNames: suffixes.map(suffix => group + '7架' + suffix) });
+  assert.equal(formatNumberingChange(null), '—');
+  assert.equal(formatNumberingChange({ group, displayNames: ['S003-P1', 'S003-P2', 'S003-P3', 'S003-P4'] }),
+    '未归区 · 点名待确认');
+  assert.equal(formatNumberingChange(record(['-P4', '-P3', '-P2', '-P1'])),
+    `${group} · ` + ['A面S', 'A面E', 'B面S', 'B面E'].map(slot => `${group}7架${slot} · 点名待确认`).join('、'));
+  assert.equal(formatNumberingChange(record(['A面1列S', 'A面4列E', 'B面1列S', 'B面5列E'])),
+    `${group} · ` + ['A面1列S', 'A面4列E', 'B面1列S', 'B面5列E'].map(slot => `${group}7架${slot}`).join('、'));
+  const customGroup = '历史列S空间';
+  assert.equal(formatNumberingChange({ group: customGroup, displayNames: [customGroup + '7架A面1列S'] }),
+    '历史列S空间 · 历史列S空间7架A面1列S');
+  assert.equal(formatNumberingChange({ group, displayNames: ['7架A面3列S'] }), `${group} · 7架A面3列S`);
+});
+
+test('四角编辑端别按原角点索引固定，坐标显示和单轴回算沿用导出校准', () => {
+  assert.deepEqual([0, 1, 2, 3].map(index => geometryCornerName(1, index)),
+    ['长边二 · 末端', '长边一 · 起端', '长边一 · 末端', '长边二 · 起端']);
+  const point = [2.345678, 7.654321];
+  const parse = { originM: [1.2345, -6.54321], resolutionM: [0.05, -0.08] };
+  const offsets = { x: -3.21, y: 4.56 };
+  assert.deepEqual(formatCornerCoordinates(point, parse, offsets), ['-1.858', '-2.596']);
+  const values = calibratedCornerCoordinates(point, parse, offsets);
+  for (const axis of [0, 1]) close(cornerGridAxis(values[axis], axis, parse, offsets), point[axis]);
+  assert.equal(formatCornerCoordinates(point, parse), null);
+  assert.equal(calibratedCornerCoordinates([NaN, 2], parse, offsets), null);
+  assert.ok(Number.isNaN(cornerGridAxis(3, 0, { ...parse, resolutionM: [0, 0.08] }, offsets)));
+});
+
+test('重新划区沿用旧区顺序，拆分合并取共同架最多的配对，新区沿用识别顺序', () => {
+  const first = { id: 'r1', shelfIds: ['a', 'b', 'c'], prefix: '楼东', prefixCustom: true, startRack: 30 };
+  const second = { id: 'r2', shelfIds: ['d', 'e'], prefix: '2区', prefixCustom: false };
+  const empty = { id: 'r3', shelfIds: [] };
+  const previous = [first, second, empty];
+  const before = structuredClone(previous);
+  const all = matchRegroupedRegions(previous, [second.shelfIds, first.shelfIds]);
+  assert.deepEqual(all, {
+    matches: [{ region: first, shelfIds: first.shelfIds }, { region: second, shelfIds: second.shelfIds }],
+    newGroups: [], removedRegions: [empty],
+  });
+  const split = matchRegroupedRegions(previous, [['a'], ['x'], ['b', 'c'], ['d', 'e'], ['y']]);
+  assert.deepEqual(split, {
+    matches: [{ region: first, shelfIds: ['b', 'c'] }, { region: second, shelfIds: ['d', 'e'] }],
+    newGroups: [['a'], ['x'], ['y']], removedRegions: [empty],
+  });
+  const merged = matchRegroupedRegions(previous, [['a', 'd', 'e'], ['z']]);
+  assert.deepEqual(merged, {
+    matches: [{ region: second, shelfIds: ['a', 'd', 'e'] }],
+    newGroups: [['z']], removedRegions: [first, empty],
+  });
+  assert.deepEqual(previous, before);
+});
+
+test('重新划区重合数并列时先取旧区顺序，再取识别分组顺序', () => {
+  const first = { id: 'r1', shelfIds: ['a', 'b'] };
+  const second = { id: 'r2', shelfIds: ['c', 'd'] };
+  const result = matchRegroupedRegions([first, second], [['a', 'c'], ['b'], ['d']]);
+  assert.deepEqual(result, {
+    matches: [{ region: first, shelfIds: ['a', 'c'] }, { region: second, shelfIds: ['d'] }],
+    newGroups: [['b']], removedRegions: [],
+  });
+});
+
 test('拉框、叠加快捷排布、连续复制、精度与合并沿用原几何规则', () => {
   const first = rack('A', 12, 15, 4, .7, 12);
   const second = rack('B', 12, 17, 4, .7, 12);
@@ -242,7 +361,7 @@ test('规范快照按区域排序并保留显式清空 A/B 的迁移架，跳过
   assert.deepEqual(result.shelves.map(shelf => [shelf.shelfId, shelf.group]),
     [['six','南厅'],['one','北厅'],['two','北厅'],['five','未分配区域']]);
   const [[six], [one], [two], [five]] = result.shelves.map(shelf => shelf.nodes);
-  assert.match(six.displayName, /^南厅11架-P/);
+  assert.equal(six.displayName, '南厅11架A面1列S');
   assert.match(one.displayName, /^北厅12架-P/);
   assert.match(two.displayName, /^北厅13架A面1列S$/);
   assert.deepEqual(five, {
@@ -339,4 +458,35 @@ test('稀疏补检保留 5 个稳定候选，局部识别发现已删除冲突',
   const annotations = { regions:[{ shelfIds:[explicit.id] }] };
   const result = suppressUnrecordedSparseShelves(candidates, automatic, [], annotations);
   assert.deepEqual(result.map(shelf => shelf.id), [...automatic.slice(1), ...manual].map(shelf => shelf.id));
+});
+
+test('区域包含以有效书架的全部四角为准，外接框保留边界容差', () => {
+  const west = { id: 'R001', corners: [[0, 20], [20, 20], [20, 0], [0, 0]] };
+  const east = { id: 'R002', corners: [[10, 20], [30, 20], [30, 0], [10, 0]] };
+  const partial = { id: '部分', corners: [[5, 8], [12, 8], [12, 3], [5, 3]] };
+  const touching = { id: '边界相触', corners: [[5, 13], [10, 13], [10, 9], [5, 9]] };
+  const contained = { id: '容差内', regionId: null, corners: [[11, 7], [20 + 2e-10, 7], [20 + 2e-10, 2], [11, 2]] };
+  const outside = { ...contained, id: '容差外', corners: contained.corners.map(([x, y]) => [x + 1e-9, y]) };
+  assert.ok(contained.corners.every(point => hitQuad(point, west.corners)));
+  assert.deepEqual(findRegionShelfConflicts([west, east], [
+    partial, touching, contained, outside, { ...contained, id: '已删除', lifecycle: 'deleted' },
+  ]), [{ shelf: contained, regions: [west, east] }]);
+});
+
+test('自动留边可以与另一区域交叠，完整包含同一书架时退回紧边界', () => {
+  const make = (id, x) => ({ id, corners: [[x, 25], [x + 15, 25], [x + 15, 20], [x, 20]] });
+  const first = make('S001', 20);
+  const second = make('S002', 22);
+  const create = shelves => {
+    const a = planRegionMutation({ map, shelves, regions: [], action: { type: 'create', shelfIds: [first.id] } });
+    assert.equal(a.ok, true, a.error);
+    const b = planRegionMutation({ map, shelves, regions: a.regions, action: { type: 'create', shelfIds: [second.id] } });
+    assert.equal(b.ok, true, b.error);
+    return b.regions;
+  };
+  const tight = create([first, second]);
+  assert.deepEqual(tight.map(({ corners }) => corners.length), [4, 4]);
+  const padded = create([first, make(second.id, 36)]);
+  assert.ok(padded.every(({ corners }) => corners.length > 4));
+  assert.ok(Math.max(...padded[0].corners.map(([x]) => x)) > Math.min(...padded[1].corners.map(([x]) => x)));
 });

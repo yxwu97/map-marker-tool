@@ -2,13 +2,13 @@
 
 ## 项目目标
 
-本项目是基于 Electron 的离线地图标注工具，支持导入 STCM 和 STCMX 楼层底图、标注书架和区域、管理草稿与发布版本，以及导出和备份。一个 `.mapproject` 文件保存多层底图和标注数据。交付可运行、可维护并符合本项目规范的改动，编码细则见 [code_rule.md](code_rule.md)。
+本项目是基于 Electron 的离线地图标注工具，支持导入 STCM 和 STCMX 楼层底图、标注书架和区域，以及保存、导出和备份。一个 `.mapproject` 文件保存多层底图和标注数据。交付可运行、可维护并符合本项目规范的改动，编码细则见 [code_rule.md](code_rule.md)。
 
 ## 开发范围与验收
 
 - 开工前明确本轮目标、范围和实际验收标准。优先复用现有实现，保留已有项目文件、旧格式和调用方依赖的行为。需扩大已确认范围或改变验收标准时，先说明影响并取得确认。
 - 修改集中在需求涉及的文件和方法。需调整已有接口、删除方法或重写文件时，先核对调用关系和兼容性。交付时给出可复核的文件位置、差异及真实验证结果。
-- 需求、Bug 描述及分析存入 `prompt/prompt-yyyyMMdd-简要.md`。实施步骤、执行状态和验收安排存入 `plan/plan-yyyyMMdd-简要.md`。配对文档用创建日及相同简要名称，简要最多 10 个字。
+- 仅在用户明确要求创建 `prompt` 文件时，才在 `prompt/` 下新增文件，记录需求、Bug 描述及分析。实施步骤、执行状态和验收安排存入 `plan/`。文件名按 Codex 全局 `AGENTS.md` 的日期、顺序号和摘要约定生成。
 
 ## 技术栈和目录
 
@@ -27,9 +27,10 @@
 ## 启动、验证与本机交付
 
 - 开发运行用 `npm start`。运行时探针用 `npm run probe:runtime`，自动测试用 `npm test`。性能变更按需运行 `node scripts/benchmark-scale.mjs`。Electron 测试需要可启动桌面进程的会话，地图样本来自上一级工作区的 `stmc-map/`。
-- macOS arm64 的打包态应用通过 StackPilot 启停。打包、登记、状态查询和正常退出命令见 [README.md 的 StackPilot 章节](README.md#stackpilot-托管macos-arm64)。重打包前先正常退出受管应用。界面若提示处理未保存草稿，按界面选择后再次核对状态。
+- macOS arm64 的打包态应用通过 StackPilot 启停。打包、登记、状态查询和正常退出命令见 [README.md 的 StackPilot 章节](README.md#stackpilot-托管macos-arm64)。重打包前先正常退出受管应用。界面若提示处理未保存的编辑，按界面选择后再次核对状态。
 - 每轮修改完成后，使用 `npm run package` 构建 macOS arm64 应用并发布到 StackPilot。刷新工作区清单后实际启动，核对托管状态和界面标题栏中的应用版本再交付。
 - 应用版本采用 `x.x.x`。每次成功构建自动递增补丁位，保持 `package.json`、`package-lock.json`、应用包和界面版本一致。复用已构建应用制作安装包时沿用该应用版本。
+- 项目在 [docs/user-manual.html](docs/user-manual.html) 维护带搜索和 FAQ 的离线用户手册，在 [src/shared/version-history.js](src/shared/version-history.js) 维护版本记录。每次版本更新涉及功能、界面交互或使用方式变更时，必须同步更新用户手册和版本记录后再打包交付。
 - 变更按实际影响验证。涉及项目文件读写、迁移或发布时，使用样本或副本检查兼容性，并核对 SQLite 完整性、外键或导出结果。使用到真实桌面或安装包时，记录对应平台、版本和通过情况。
 
 ## 编码、异常和日志

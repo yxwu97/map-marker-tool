@@ -1,0 +1,92 @@
+{
+  "original": {
+    "command": [
+      "python3",
+      "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+      "plan/plan-20261204-05-增加工具.md",
+      "--repo",
+      ".",
+      "--json"
+    ],
+    "started_at": "2026-12-04T08:05:01.295044+00:00",
+    "finished_at": "2026-12-04T08:05:01.315219+00:00",
+    "returncode": 1,
+    "result": {
+      "plan": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool/plan/plan-20261204-05-增加工具.md",
+      "shape": "document",
+      "repo": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool",
+      "stats": {
+        "lines": 103,
+        "headings": 11,
+        "stages": 0,
+        "tasks": 0,
+        "acceptance_items": 9
+      },
+      "errors": [
+        {
+          "code": "E001",
+          "message": "缺少目标/范围章节：计划没说清要达成什么、边界在哪",
+          "hint": "补一节『目标与范围』，写清做什么、不做什么"
+        }
+      ],
+      "warnings": [
+        {
+          "code": "W002",
+          "message": "计划中没有复选框任务，无法逐项跟踪执行状态"
+        },
+        {
+          "code": "W005",
+          "message": "9/9 条验收项没有任务内显式引用（引用线索，语义覆盖须独立核验）",
+          "hint": "AT01, AT02, AT03, AT04, AT05, AT06, AT07, AT08, AT09"
+        },
+        {
+          "code": "W007",
+          "message": "1 处模糊授权（按需/必要时/如需要），需确认是否已界定边界",
+          "line": 53
+        }
+      ]
+    }
+  },
+  "heading_normalized": {
+    "command": [
+      "python3",
+      "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+      "/var/folders/_5/z2mdbnvs1xsg0kzr023t_c3h0000gn/T/map-plan-review-91p2fjg0/plan/plan-20261204-05-增加工具.md",
+      "--repo",
+      ".",
+      "--json"
+    ],
+    "started_at": "2026-12-04T08:05:01.315284+00:00",
+    "finished_at": "2026-12-04T08:05:01.332577+00:00",
+    "returncode": 0,
+    "result": {
+      "plan": "/var/folders/_5/z2mdbnvs1xsg0kzr023t_c3h0000gn/T/map-plan-review-91p2fjg0/plan/plan-20261204-05-增加工具.md",
+      "shape": "document",
+      "repo": "/Users/solution/v.Vision-Based-Algorithm/map-marker-tool",
+      "stats": {
+        "lines": 103,
+        "headings": 11,
+        "stages": 0,
+        "tasks": 0,
+        "acceptance_items": 9
+      },
+      "errors": [],
+      "warnings": [
+        {
+          "code": "W002",
+          "message": "计划中没有复选框任务，无法逐项跟踪执行状态"
+        },
+        {
+          "code": "W005",
+          "message": "9/9 条验收项没有任务内显式引用（引用线索，语义覆盖须独立核验）",
+          "hint": "AT01, AT02, AT03, AT04, AT05, AT06, AT07, AT08, AT09"
+        },
+        {
+          "code": "W007",
+          "message": "1 处模糊授权（按需/必要时/如需要），需确认是否已界定边界",
+          "line": 53
+        }
+      ]
+    }
+  }
+}

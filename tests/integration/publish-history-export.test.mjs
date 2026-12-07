@@ -309,7 +309,14 @@ test('发布校验重复活跃业务编号，区域导出保留原坐标且防�
 });
 
 test('不同前缀与起号形成相同正式点名时阻断发布并标出对象', async t => {
-  const env = await arrange(t);
+  const env = await arrange(t, {
+    'test.legacyDuplicateName': ({ regionId }, context) => {
+      const row = context.requireVersion();
+      const { snapshot } = context.readDraftState(row);
+      snapshot.regions.find(region => region.id === regionId).prefix = 'X';
+      context.db.prepare('UPDATE map_versions SET snapshot_json = ? WHERE id = ?').run(JSON.stringify(snapshot), row.id);
+    },
+  });
   const scope = await env.importDraft();
   const first = ok(await edit(env, scope, 0, 'shelf.create', { cornersGrid: rect(10, 10) })).changed.shelves[0];
   const second = ok(await edit(env, scope, 1, 'shelf.create', { cornersGrid: rect(50, 10) })).changed.shelves[0];
@@ -318,16 +325,136 @@ test('不同前缀与起号形成相同正式点名时阻断发布并标出对�
     boundaryGrid: rect(4, 4, 30, 30), shelfIds: [first.id], prefix: 'X1',
     rule: { startRack: 1, defaultFaceConfig },
   }));
-  ok(await edit(env, scope, 3, 'region.create', {
+  const collision = await edit(env, scope, 3, 'region.create', {
     boundaryGrid: rect(45, 4, 30, 30), shelfIds: [second.id], prefix: 'X',
     rule: { startRack: 11, defaultFaceConfig },
-  }));
+  });
+  assert.equal(collision.code, 'INVALID_ARGUMENT');
+  assert.match(collision.message, /X11架.*重复/);
+  const otherRegion = ok(await edit(env, scope, 3, 'region.create', {
+    boundaryGrid: rect(45, 4, 30, 30), shelfIds: [second.id], prefix: 'Y',
+    rule: { startRack: 11, defaultFaceConfig },
+  })).changed.regions[0];
   ok(await calibrate(env, scope, 4));
+  // Simulate a project saved before editing rejected duplicate formal names.
+  await env.request('test.legacyDuplicateName', { ...scope, regionId: otherRegion.id });
   const preview = await prepare(env, scope, 5);
   assert.equal(preview.canPublish, false);
   assert.equal(preview.manifest.rowCount, 8);
   assert.ok(preview.issues.some(issue => issue.code === 'DUPLICATE_NODE_NAME' && issue.objectId === second.id));
   assert.equal((await confirmPublish(env, scope, 5, preview.previewId)).ok, false);
+});
+
+test('仅旧发布记录的项目只读不改库，可写打开派生工作数据且仍能恢复换图', async t => {
+  const env = await arrange(t);
+  const scope = await env.importDraft();
+  const corner = rect(10, 10);
+  const [shelf] = ok(await edit(env, scope, 0, 'shelf.create', { cornersGrid: corner })).changed.shelves;
+  ok(await edit(env, scope, 1, 'region.create', { shelfIds: [shelf.id] }));
+  ok(await calibrate(env, scope, 2));
+  const preview = await prepare(env, scope, 3);
+  const published = ok(await confirmPublish(env, scope, 3, preview.previewId));
+  await env.request('project.close');
+  const beforeBytes = await readFile(env.projectPath);
+  const readOnly = await env.request('project.open', { path: env.projectPath, readOnly: true });
+  assert.equal(readOnly.maps[0].draftVersionId, null);
+  assert.equal(readOnly.maps[0].currentPublishedId, published.version.versionId);
+  await env.request('project.close', { sessionId: readOnly.sessionId });
+  assert.deepEqual(await readFile(env.projectPath), beforeBytes);
+  const working = await env.request('project.open', { path: env.projectPath });
+  const workingScope = { sessionId: working.sessionId, mapId: scope.mapId, versionId: working.maps[0].draftVersionId };
+  assert.ok(workingScope.versionId);
+  const initial = await env.request('map.getVersion', workingScope);
+  assert.equal(initial.parentVersionId, published.version.versionId);
+  assert.equal(initial.canRestoreBeforeReplace, false);
+  const updated = ok(await edit(env, workingScope, 0, 'shelf.updateBusiness', { shelfId: shelf.id, businessCode: '继续标注' }));
+  const original = await env.request('map.getVersion', workingScope);
+  const replacement = ok(await env.job('map.prepareReplace', { ...workingScope, path: env.stcm, expectedRevision: updated.revision }));
+  const installed = ok(await env.mutation('map.commitReplace', {
+    ...workingScope, expectedRevision: updated.revision, previewId: replacement.previewId, mode: 'recognize',
+  }));
+  assert.equal(installed.version.canRestoreBeforeReplace, true);
+  const recovered = ok(await env.mutation('map.restoreBeforeReplace', {
+    ...workingScope, versionId: installed.version.versionId, expectedRevision: installed.version.revision,
+  }));
+  const after = await env.request('map.getVersion', { ...workingScope, versionId: recovered.version.versionId });
+  for (const field of ['snapshot', 'parse', 'calibration', 'asset']) assert.deepEqual(after[field], original[field], field);
+  assert.equal(recovered.currentPublishedId, published.version.versionId);
+});
+
+test('接续区的独立名称与编号继承同时写入区域 JSON 和节点 CSV，辅助图形不导出', async t => {
+  const env = await arrange(t);
+  const scope = await env.importDraft();
+  const first = ok(await edit(env, scope, 0, 'shelf.create', { cornersGrid: rect(10, 10) })).changed.shelves[0];
+  const second = ok(await edit(env, scope, 1, 'shelf.create', { cornersGrid: rect(50, 10) })).changed.shelves[0];
+  const defaultFaceConfig = { edge: 0, a: 3, b: 5 };
+  const source = ok(await edit(env, scope, 2, 'region.create', {
+    shelfIds: [first.id], name: '文学区', prefix: '1区', rule: { startRack: 10, defaultFaceConfig },
+  })).changed.regions[0];
+  const child = ok(await edit(env, scope, 3, 'region.create', {
+    shelfIds: [second.id], name: '文学副区', prefix: '2区',
+    rule: { numberingMode: 'continue', continueFromRegionId: source.id, defaultFaceConfig },
+  })).changed.regions[0];
+  ok(await edit(env, scope, 4, 'auxiliary.create', { auxiliary: { kind: 'point', pointGrid: [4, 6] } }));
+  const regionPath = join(env.dir, '文学副区.json');
+  const csvPath = join(env.dir, '书架节点.csv');
+  const input = { ...scope, expectedRevision: 5, observed: null };
+  await env.request('export.save', { ...input, kind: 'region-json', regionId: child.id, path: regionPath });
+  await env.request('export.save', { ...input, kind: 'node-csv', path: csvPath });
+  const { region } = JSON.parse(await readFile(regionPath, 'utf8'));
+  assert.equal(region.name, '文学副区');
+  assert.equal(region.prefix, '1区');
+  assert.equal(region.range, '1区11架');
+  assert.equal(region.region_id, child.displayCode);
+  assert.equal(region.stable_id, child.id);
+  const rows = (await readFile(csvPath, 'utf8')).trim().split(/\r?\n/).slice(1).map(line => line.split(','));
+  assert.equal(rows.length, 8);
+  assert.ok(rows.every(row => row[3] === '1区'));
+  assert.equal(rows.filter(row => row[1].startsWith('1区11架')).length, 4);
+});
+
+test('发布预检定位完整重复包含的书架，合法交叠区域发布后可导出区域和冻结节点', async t => {
+  const env = await arrange(t, {
+    'test.restoreBoundary': (params, context) => {
+      const row = context.requireVersion();
+      const { snapshot } = context.readDraftState(row);
+      snapshot.regions[1].boundaryGrid = params.boundaryGrid;
+      context.db.prepare('UPDATE map_versions SET snapshot_json = ? WHERE id = ?').run(JSON.stringify(snapshot), row.id);
+    },
+  });
+  const scope = await env.importDraft();
+  const shelf = ok(await edit(env, scope, 0, 'shelf.create', { cornersGrid: rect(15, 12) })).changed.shelves[0];
+  const first = ok(await edit(env, scope, 1, 'region.create', { boundaryGrid: rect(10, 7, 28, 22) })).changed.regions[0];
+  const partial = rect(25, 7, 25, 22);
+  const second = ok(await edit(env, scope, 2, 'region.create', { boundaryGrid: partial })).changed.regions.at(-1);
+  ok(await calibrate(env, scope, 3));
+
+  await env.request('test.restoreBoundary', { ...scope, boundaryGrid: rect(12, 7, 38, 22) });
+  const before = await env.request('map.getVersion', scope);
+  const blocked = await prepare(env, scope, 4);
+  assert.equal(blocked.canPublish, false);
+  assert.deepEqual(blocked.issues.find(issue => issue.code === 'REGION_SHELF_CONFLICT'), {
+    code: 'REGION_SHELF_CONFLICT', severity: 'error', objectId: shelf.id, field: 'cornersGrid',
+    message: `书架 ${shelf.displayCode} 被区域 ${first.displayCode}、${second.displayCode} 同时完整包含，请调整区域边界。`,
+  });
+  assert.equal((await confirmPublish(env, scope, 4, blocked.previewId)).ok, false);
+  assert.deepEqual(await env.request('map.getVersion', scope), before);
+
+  await env.request('test.restoreBoundary', { ...scope, boundaryGrid: partial });
+  const preview = await prepare(env, scope, 4);
+  assert.equal(preview.canPublish, true);
+  const published = ok(await confirmPublish(env, scope, 4, preview.previewId));
+  for (const [region, shelves] of [[first, [shelf.displayCode]], [second, []]]) {
+    const path = join(env.dir, `${region.displayCode}.json`);
+    await env.request('export.save', { ...scope, kind: 'region-json', path, regionId: region.id, observed: null });
+    const manifest = JSON.parse(await readFile(path, 'utf8'));
+    assert.deepEqual(manifest.region.shelf_ids, shelves);
+    assert.deepEqual(manifest.region.corners.map(corner => corner.grid_xy), region.boundaryGrid);
+  }
+  const path = join(env.dir, '合法交叠.csv');
+  const output = await env.request('export.save', { ...scope, kind: 'node-csv', path, observed: null });
+  assert.equal(output.sha256, published.manifest.sha256);
+  assert.equal(output.sha256, createHash('sha256').update(await readFile(path)).digest('hex'));
 });
 
 test('识别差异隐藏项仅通过恢复入口，勾选的匹配更新记为一个可撤销操作', async t => {

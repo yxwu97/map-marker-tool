@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -40,8 +40,17 @@ async function seed() {
     await send('map.prepareImport', { sessionId, name: '二楼', path: mapPath });
     const { previewId } = fromResult(await ready);
     const { mapId, version } = await send('map.commitImport', { sessionId, previewId, mutationId: randomUUID() });
+    const scope = { sessionId, mapId, versionId: version.versionId };
+    const boundaries = [
+      [[1, 1], [1, 11], [11, 11], [11, 1]],
+      [[6, 6], [6, 16], [16, 16], [16, 6]],
+    ];
+    for (const [expectedRevision, boundaryGrid] of boundaries.entries()) {
+      await send('draft.apply', { ...scope, expectedRevision, mutationId: randomUUID(),
+        kind: 'region.create', boundaryGrid, shelfIds: [] });
+    }
     await send('tools.updateCalibration', {
-      sessionId, mapId, versionId: version.versionId, expectedRevision: 0, mutationId: randomUUID(),
+      ...scope, expectedRevision: boundaries.length, mutationId: randomUUID(),
       offsetM: { x: -2, y: 2 }, mode: 'manualOffset', controlPoints: [], confirmed: true,
     });
   } finally {
@@ -54,7 +63,7 @@ async function scenario() {
   const files = [];
   const defaultNames = [];
   let opens = 0;
-  const alternateMap = resolve('../stmc-map/data/20261119-5.stcm');
+  const alternateMap = resolve('../stmc-map/data/南昌县图书馆/南昌县图书馆二楼20261022.stcmx');
   const nativeDialog = {
     async showSaveDialog(_window, options) {
       const name = options.defaultPath;
@@ -111,8 +120,6 @@ async function scenario() {
       }
       throw new Error('output not saved: ' + count + ' / ' + await js(() => document.body.innerText.slice(-1800)));
     };
-    const dismiss = title => js(title => [...document.querySelectorAll('[aria-label="'+title+'"] button')]
-      .find(button => button.textContent.trim() === '关闭' || button.textContent.trim() === '取消')?.click(), title);
     const record = async (selector, key) => {
       dimensions[key] = await js(selector => {
         const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
@@ -124,155 +131,110 @@ async function scenario() {
       }
     };
 
-    async function publish(version, download, makeStale = false) {
-      await click('#publish');
-      await wait(exists, '.publish-dialog');
-      await wait(() => Boolean(document.querySelector('.publish-dialog table th')));
-      assert.equal(await js(() => document.querySelectorAll('.publish-dialog table th').length), 7);
-      if (download) {
-        await awaitText('导出日期 2026-12-03');
-        await record('#modal-layer', 'overlay');
-        await record('.publish-dialog', '04');
-        await textButton('查看校准依据');
-        await awaitText('无实测参考点，人工核对代表坐标');
-        await textButton('返回发布预检');
-        await textButton('下载草稿预览');
-        await awaitFile(1);
+    const readMap = () => js(async () => {
+      const { workbench } = await import('mapmarker://app/renderer/workbench/core/app.js');
+      const { snapshot, version, calibration, parse, map } = workbench.context();
+      return { snapshot, versionId: version.versionId, calibration, parse, file: version.sourceFilename,
+        status: version.status, parent: version.parentVersionId, restore: version.canRestoreBeforeReplace,
+        published: map.currentPublishedId };
+    });
+    async function changedFrom(versionId) {
+      await wait(async id => {
+        const { workbench } = await import('mapmarker://app/renderer/workbench/core/app.js');
+        return workbench.context().versionId !== id && !document.querySelector('.replace-basemap, .replace-restore-dialog');
+      }, versionId);
+      return readMap();
+    }
+    async function exportMenu(id, count) {
+      await click('[data-command="export.menu"]');
+      await wait(exists, '[data-command-item="' + id + '"]');
+      await click('[data-command-item="' + id + '"]');
+      return awaitFile(count);
+    }
+    async function chooseReplacement() {
+      await textButton('更换底图…');
+      await wait(exists, '.replace-basemap');
+      await textButton('选择底图…');
+    }
+    async function restore(before, after) {
+      await textButton('恢复原数据');
+      await wait(exists, '.replace-restore-dialog');
+      await textButton('确认恢复');
+      const restored = await changedFrom(after.versionId);
+      for (const name of ['snapshot', 'calibration', 'parse', 'file']) {
+        assert.deepEqual(restored[name], before[name], '恢复 ' + name);
       }
-      if (makeStale) {
-        const changed = await js(async () => {
-          const { workbench } = await import('mapmarker://app/renderer/workbench/core/app.js');
-          return workbench.request('draft.apply', {
-            ...workbench.draftBase(), kind: 'shelf.updateBusiness', businessCode: 'T12-STALE',
-            shelfId: workbench.context().snapshot.shelves[0].id, mutationId: crypto.randomUUID(),
-          });
-        });
-        fromResult(changed);
-        await click('.publish-dialog input[type=checkbox]');
-        await textButton('确认发布 ' + version);
-        await wait(() => [...document.querySelectorAll('.publish-dialog button')].some(button =>
-          button.getClientRects().length && button.textContent.trim() === '重新预检'));
-        await textButton('重新预检');
-        await awaitText('已保存修订 1');
-        await wait(exists, '.publish-dialog input[type=checkbox]');
-      }
-      await js(value => {
-        document.querySelector('.publish-dialog textarea').value = '已复核 · ' + value;
-        document.querySelector('.publish-dialog input[type="checkbox"]')?.click();
-      }, version);
-      await textButton('确认发布 ' + version);
-      await wait(version => document.querySelector('#version').textContent.includes(version + ' 发布版'), version);
+      return restored;
     }
 
-    async function history(version) {
-      await click('#version');
-      await wait(exists, '.history-panel');
-      await wait(exists, '[data-history-version="'+version+'"]');
-      await click('[data-history-version="'+version+'"]');
-    }
-
-    await wait(() => document.querySelector('#version').textContent.includes('V001 草稿'));
-    await publish('V001', true);
-    await history('V001');
-    await textButton('下载原版 CSV');
-    const previewBytes = await awaitFile(1);
-    assert.deepEqual(await awaitFile(2), previewBytes);
-    const db = openProjectDb(projectPath, { readOnly: true });
-    let frozen;
-    try {
-      const row = db.prepare(
-        'SELECT published_at, publish_manifest_json FROM map_versions WHERE version_no = 1',
-      ).get();
-      const manifest = JSON.parse(row.publish_manifest_json);
-      frozen = { publishedAt: row.published_at, exportDate: manifest.exportDate,
-        timeZone: manifest.timeZone, sha256: manifest.sha256 };
-      assert.deepEqual(frozen, { publishedAt: '2026-12-03T16:00:15.000Z', exportDate: '2026-12-03',
-        timeZone: 'Asia/Shanghai', sha256: createHash('sha256').update(previewBytes).digest('hex') });
-    } finally {
-      db.close();
-    }
-    await textButton('从此版创建草稿');
-    await wait(() => document.querySelector('#version').textContent.includes('V002 草稿'));
-    await history('V001');
-    await awaitText('已有 V002 草稿');
-    assert.equal(await js(() => [...document.querySelectorAll('.history-panel button')]
-      .find(button => button.textContent.trim() === '从此版创建草稿').disabled), true);
-    await dismiss('查阅历史版本');
-    await publish('V002', false);
-
-    await history('V001');
-    await textButton('从此版创建草稿');
-    await wait(() => document.querySelector('#version').textContent.includes('V003 草稿'));
-    await history('V001');
-    await awaitText('已冻结 · 历史原文件');
-    await awaitText('已有 V003 草稿');
-    await record('.history-panel', '05');
-    await dismiss('查阅历史版本');
+    await awaitText('已保存');
+    const original = await readMap();
+    assert.equal(original.status, 'draft');
+    assert.equal(original.published, null);
+    assert.equal(await js(() => document.querySelectorAll('#version, #publish').length), 0);
     await js(async () => {
       const { workbench } = await import('mapmarker://app/renderer/workbench/core/app.js');
       const context = workbench.context();
-      workbench.selectRegion(context.snapshot.regions[0].id, { show: true });
+      workbench.selectRegion(context.snapshot.regions.find(region => region.boundaryMode === 'manual').id, { show: true });
       workbench.updateView({ ...context.view, rotation: 90, flipX: true });
     });
-    async function exportMenu(id, count) {
-      await click('[data-command="export.menu"]');
-      await wait(exists, '[data-command-item="'+id+'"]');
-      await click('[data-command-item="'+id+'"]');
-      return awaitFile(count);
-    }
-    const region = JSON.parse((await exportMenu('region.json', 3)).toString());
-    const crop = await exportMenu('region.png', 4);
+    const region = JSON.parse((await exportMenu('region.json', 1)).toString());
+    const crop = await exportMenu('region.png', 2);
     assert.deepEqual([crop.readUInt32BE(16), crop.readUInt32BE(20)], [region.crop.width, region.crop.height]);
-    assert.equal(defaultNames[2].replace(/\.json$/, ''), defaultNames[3].replace(/\.png$/, ''));
-    const large = await exportMenu('export.mapPng', 5);
+    assert.equal(defaultNames[0].replace(/\.json$/, ''), defaultNames[1].replace(/\.png$/, ''));
+    const large = await exportMenu('export.mapPng', 3);
     assert.deepEqual([large.readUInt32BE(16), large.readUInt32BE(20)], [1909, 919]);
-    assert.ok((await exportMenu('export.csv', 6)).toString().includes('pose.x,pose.y,pose.yaw'));
-    const lineage = fromResult(await js(async () => {
-      const { workbench } = await import('mapmarker://app/renderer/workbench/core/app.js');
-      const { sessionId, mapId } = workbench.scope();
-      return workbench.request('map.listVersions', { sessionId, mapId });
-    }));
-    const idFor = label => lineage.versions.find(item => item.versionLabel === label).versionId;
-    assert.equal(lineage.currentPublishedId, idFor('V002'));
-    assert.equal(lineage.versions.find(item => item.versionLabel === 'V003').parentVersionId, idFor('V001'));
-    await publish('V003', false, true);
-    await js(async () => {
-      const { workbench } = await import('mapmarker://app/renderer/workbench/core/app.js');
-      await workbench.run('map.replace');
-    });
-    await wait(exists, '.replace-basemap');
-    await textButton('选择底图…');
+    const originalCsv = await exportMenu('export.csv', 4);
+    assert.ok(originalCsv.toString().includes('pose.x,pose.y,pose.yaw'));
+    assert.ok(defaultNames.every(name => !/V\d+|草稿|发布版/.test(name)));
+
+    await chooseReplacement();
     await awaitText('底图基准一致');
-    await textButton('复制当前版标注');
-    await wait(exists, '.replace-basemap input[type="checkbox"]');
-    assert.equal(await js(() => [...document.querySelectorAll('.replace-basemap button')]
-      .find(button => button.textContent.trim() === '导入并创建草稿').disabled), true);
+    await textButton('复制当前地图标注');
+    await wait(exists, '.replace-basemap input[type=checkbox]');
+    assert.ok(await js(() => document.querySelector('.replace-basemap .primary').disabled));
     await record('.replace-basemap', '03');
     await click('.replace-basemap input[type=checkbox]');
-    await textButton('导入并创建草稿');
-    await wait(() => document.querySelector('#version').textContent.includes('V004 草稿'));
-    await history('V004');
-    await textButton('结束当前草稿…');
-    await wait(exists, '[aria-label="确认结束草稿"]');
-    await textButton('结束 V004 草稿');
-    await awaitText('已结束 V004 草稿。');
-    await wait(() => document.querySelector('#version').textContent.includes('V003 发布版'));
-    await dismiss('查阅历史版本');
-    await textButton('更换底图…');
-    await wait(exists, '.replace-basemap');
-    await textButton('选择底图…');
+    await textButton('确认更换底图');
+    const copy = await changedFrom(original.versionId);
+    assert.equal(copy.parent, original.versionId);
+    assert.deepEqual(copy.snapshot.shelves.map(shelf => shelf.cornersGrid),
+      original.snapshot.shelves.map(shelf => shelf.cornersGrid));
+    await wait(exists, '#map-notice button');
+    await textButton('恢复原数据');
+    await wait(exists, '.replace-restore-dialog');
+    await record('.replace-restore-dialog', '04');
+    await textButton('确认恢复');
+    const normal = await changedFrom(copy.versionId);
+    assert.deepEqual(normal.snapshot, original.snapshot);
+    assert.deepEqual(normal.calibration, original.calibration);
+
+    await chooseReplacement();
     await awaitText('底图基准有差异');
-    assert.equal(await js(() => [...document.querySelectorAll('.replace-basemap button')]
-      .find(button => button.textContent.trim() === '复制当前版标注').disabled), true);
-    await textButton('导入并创建草稿');
-    await wait(() => document.querySelector('#version').textContent.includes('V005 草稿'));
+    assert.ok(await js(() => [...document.querySelectorAll('.replace-basemap button')].find(button =>
+      button.textContent === '复制当前地图标注').disabled));
+    await record('.replace-basemap', '05');
+    await textButton('确认更换底图');
+    const recognized = await changedFrom(normal.versionId);
+    assert.notEqual(recognized.file, original.file);
+    assert.equal(recognized.parent, normal.versionId);
+    assert.notDeepEqual(recognized.snapshot, original.snapshot);
+    assert.equal(recognized.restore, true);
+    await wait(exists, '#map-notice button');
+    const restored = await restore(normal, recognized);
+    assert.deepEqual(await exportMenu('export.csv', 5), originalCsv);
     assert.deepEqual(errors, []);
-    assert.deepEqual(dimensions, { overlay: [0, 40, 1440, 860], '03': [390, 146, 660, 608],
-      '04': [330, 105, 780, 690], '05': [340, 140, 760, 620] });
-    const result = { dimensions, files: defaultNames, crop: region.crop, frozen, errors,
-      checks: 'V001–V003 publish; history exact CSV across midnight; draft occupancy; four outputs; stale preview rebuilt; same-basis V004 copied then discarded; changed basis V005 recognized' };
-    await writeFile(join(sandbox, 'capture.json'), JSON.stringify(result, null, 2) + '\n');
-    console.log(JSON.stringify(result));
+    const db = openProjectDb(projectPath, { readOnly: true });
+    try {
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.equal(db.prepare("SELECT status FROM map_versions WHERE id = ?").get(normal.versionId).status, 'discarded');
+    } finally { db.close(); }
+    await writeFile(join(sandbox, 'capture.json'), JSON.stringify({
+      dimensions, files: defaultNames, crop: region.crop, restored: restored.versionId, errors,
+      checks: 'four outputs from the current map, same-basis copy, different-basis recognition, exact restoration',
+    }, null, 2) + '\n');
+    console.log('AT06 Electron PASS：当前地图四类导出，同基准继承、异基准重识别与换图恢复，恢复后节点 CSV 逐字节一致。');
   } finally {
     await desktop.dispose();
   }

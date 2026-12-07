@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { lstat, mkdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell, utilityProcess } from 'electron';
 import { AppError, ERROR_CODES, errorResult, okResult } from '../shared/contracts/index.js';
 import { cropBounds } from '../shared/exports/index.js';
+import { COMPANY_WEBSITE_URL, REPO_GITHUB_URL } from '../shared/version-history.js';
 import { validatePngDimensions } from '../renderer/canvas/png.js';
 import { isWorkbenchUrl, serveAppScheme, workbenchUrl } from './app-protocol.js';
 import {
@@ -16,6 +18,7 @@ import { createProjectHost } from './project-host.js';
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
 const preload = fileURLToPath(new URL('../preload/index.cjs', import.meta.url));
 const worker = fileURLToPath(new URL('../worker/project/utility.js', import.meta.url));
+const manual = fileURLToPath(new URL('../../docs/user-manual.html', import.meta.url));
 const windowsIcon = process.platform === 'win32'
   ? fileURLToPath(new URL('../assets/app-icon.ico', import.meta.url)) : undefined;
 const now = () => Date.now();
@@ -23,11 +26,54 @@ const exportLifetime = 10 * 60_000;
 const localMethods = new Set([
   'files.pick', 'files.release', 'files.reveal',
   'project.current', 'project.recent', 'project.create', 'project.open', 'project.openRecent', 'project.close',
+  'project.revealRecent', 'project.removeRecent', 'project.saveAs',
   'preferences.get', 'preferences.setLayout', 'preferences.setView', 'export.prepare', 'export.savePng',
+  'preferences.getSettings', 'preferences.pickProjectDir', 'preferences.setUi',
+  'app.openRepoUrl', 'app.openCompanyUrl', 'app.openUserManual',
   'clipboard.writeText', 'window.setCloseGuard', 'window.confirmClose',
 ]);
 
 const invalid = message => new AppError(ERROR_CODES.INVALID_ARGUMENT, message);
+const missing = () => new AppError(ERROR_CODES.NOT_FOUND, '找不到该最近项目，请重新定位。');
+const nameCollision = () => invalid('默认项目位置已存在同名项目文件，请修改项目名称。');
+
+function projectFilename(name) {
+  const value = name.trim();
+  if (!value || /[<>:"/\\|?*\u0000-\u001f]/u.test(value) || value.endsWith('.') ||
+      /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu.test(value)) {
+    throw invalid('项目名称包含文件名不支持的字符或保留名称，请修改项目名称。');
+  }
+  const filename = value + '.mapproject';
+  if (Buffer.byteLength(filename) > 255) throw invalid('项目名称过长，请缩短后重试。');
+  return filename;
+}
+
+async function fileEntry(path) {
+  try { return await lstat(path, { bigint: true }); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function sameFile(first, second) {
+  return first && second && first.dev === second.dev && first.ino === second.ino;
+}
+
+async function openUserManual() {
+  const path = join(app.getPath('userData'), 'docs', 'user-manual.html');
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  const content = await readFile(manual);
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(temporary, content, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {});
+  }
+  if (await shell.openPath(path)) throw new AppError(ERROR_CODES.IO_ERROR, '无法在浏览器中打开用户手册。');
+  return true;
+}
 
 /** Assemble the desktop host. Dialog and worker injection keeps tests on real IPC and isolated files. */
 export async function startDesktop({
@@ -36,7 +82,9 @@ export async function startDesktop({
   forkWorker = () => utilityProcess.fork(worker, [], { serviceName: '地图标注项目服务' }),
   show = true,
 } = {}) {
-  const preferences = await createPreferences(join(app.getPath('userData'), 'workspace-preferences.json'));
+  const preferences = await createPreferences(join(app.getPath('userData'), 'workspace-preferences.json'), {
+    defaultProjectDir: join(app.getPath('documents'), '地图标注项目'),
+  });
   const workspaces = new Map();
   const documents = new Map();
   let openTail = Promise.resolve();
@@ -58,6 +106,12 @@ export async function startDesktop({
       if (documents.get(key) === state) documents.delete(key);
     }
     state.fileKeys = [];
+  }
+
+  function newProjectHost(contents) {
+    return createProjectHost(forkWorker, value => {
+      if (!contents.isDestroyed()) contents.send(jobChannel, value);
+    });
   }
 
   async function closeProject(state) {
@@ -97,9 +151,7 @@ export async function startDesktop({
     const contents = window.webContents;
     const contentsId = contents.id;
     const state = { window, contents, fileKeys: [], exports: new Map(), guard: false, approveClose: false };
-    state.host = createProjectHost(forkWorker, value => {
-      if (!contents.isDestroyed()) contents.send(jobChannel, value);
-    });
+    state.host = newProjectHost(contents);
     state.files = createFileCapabilities({ dialog: nativeDialog, window, scope: () => state.host.sessionId });
     workspaces.set(contentsId, state);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -137,11 +189,23 @@ export async function startDesktop({
     return load(newWorkspace());
   }
 
+  async function newProjectPath(name) {
+    const filename = projectFilename(name);
+    const { defaultProjectDir } = preferences.getSettings();
+    await mkdir(defaultProjectDir, { recursive: true });
+    const path = join(await realpath(defaultProjectDir), filename);
+    if (await fileEntry(path)) throw nameCollision();
+    return path;
+  }
+
   function openDocument({ method, path, name, readOnly, current, requestId }) {
     return serializeOpen(async () => {
-      const file = await localFileIdentity(path, method === 'project.create');
+      const fromDefault = method === 'project.create' && path === undefined;
+      const target = fromDefault ? await newProjectPath(name) : path;
+      const file = await localFileIdentity(target, method === 'project.create');
       const previous = file.keys.map(key => documents.get(key)).find(state => state && !state.window.isDestroyed());
       if (previous) {
+        if (fromDefault) throw nameCollision();
         if (previous.window.isMinimized()) previous.window.restore();
         previous.window.focus();
         return previous === current ? previous.host.current() : { reused: true };
@@ -157,13 +221,126 @@ export async function startDesktop({
         if (state !== current) await load(state);
         await preferences.remember({
           path: actual.path, name: value.project.name, fileName: basename(actual.path),
+          fileKey: actual.keys.find(key => key.startsWith('file:')),
         }).catch(() => {});
         return state === current || !current ? value : { reused: true };
       } catch (error) {
         if (state !== current && !state.window.isDestroyed()) state.window.destroy();
         else if (state.host.sessionId) await closeProject(state);
+        if (fromDefault && error.code === ERROR_CODES.FILE_DENIED && await fileEntry(target)) throw nameCollision();
         throw error;
       }
+    });
+  }
+
+  async function attachSavedCopy(state, source, target, saved, requestId) {
+    const nextHost = newProjectHost(state.contents);
+    let nextInfo, actual;
+    const verifyIdentity = identity => {
+      if (saved.fileKey && !identity.keys.includes(saved.fileKey)) throw fileDenied('另存后的项目文件已替换。');
+    };
+    try {
+      verifyIdentity(await localFileIdentity(target.path));
+      nextInfo = await nextHost.attach('project.open', target, { readOnly: false }, requestId);
+      actual = await localFileIdentity(target.path);
+      verifyIdentity(actual);
+      const binding = nextHost.requireBinding(nextInfo.sessionId);
+      if (nextInfo.readOnly || nextInfo.project.id !== saved.summary.project.id ||
+          nextInfo.project.name !== saved.summary.project.name || binding.path !== actual.path ||
+          !binding.keys.every(key => actual.keys.includes(key))) throw fileDenied('无法以可写方式打开另存后的项目。');
+      await preferences.copyProjectPreferences(source.path, actual.path).catch(() => {});
+      if (state.window.isDestroyed()) throw fileDenied('发起另存为的窗口已关闭。');
+    } catch (error) {
+      await nextHost.detach().catch(() => {});
+      throw error;
+    }
+    const oldHost = state.host;
+    state.files.clear();
+    state.exports.clear();
+    unbindDocument(state);
+    state.host = nextHost;
+    state.fileKeys = actual.keys;
+    for (const key of state.fileKeys) documents.set(key, state);
+    await preferences.remember({ path: actual.path, name: nextInfo.project.name, fileName: nextInfo.fileName,
+      fileKey: actual.keys.find(key => key.startsWith('file:')) }).catch(() => {});
+    await oldHost.detach().catch(() => {});
+    return nextInfo;
+  }
+
+  function saveProjectAs(state, { sessionId, token }, requestId) {
+    return serializeOpen(async () => {
+      const source = state.host.requireBinding(sessionId);
+      if (state.window.isDestroyed()) throw fileDenied('发起另存为的窗口已关闭。');
+      state.savingAs = true;
+      try {
+        const file = await state.files.take(token, 'project-save-as');
+        state.files.release(token);
+        const target = await localFileIdentity(file.path, true);
+        if (target.keys.some(key => documents.has(key))) {
+          throw fileDenied('另存为目标不能覆盖正在打开的项目文件，请选择其他位置或文件名。');
+        }
+        const name = basename(file.path, extname(file.path)).trim() || source.info.project.name;
+        const saved = await state.host.send('project.saveAs', {
+          sessionId, path: file.path, name, replace: Boolean(file.observed), observed: file.observed,
+        }, requestId);
+        return await attachSavedCopy(state, source, target, saved, requestId);
+      } finally {
+        state.savingAs = false;
+      }
+    });
+  }
+
+  async function pickProjectDir(state) {
+    const { defaultProjectDir } = preferences.getSettings();
+    const result = await nativeDialog.showOpenDialog(state.window, {
+      title: '选择默认项目保存位置', defaultPath: defaultProjectDir, properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled) return null;
+    if (state.window.isDestroyed()) throw fileDenied('发起位置选择的窗口已关闭。');
+    const path = await realpath(result.filePaths[0]);
+    if (!(await stat(path)).isDirectory()) throw invalid('请选择有效的项目保存目录。');
+    return preferences.setDefaultProjectDir(path);
+  }
+
+  async function deleteRecentFile(entry) {
+    const { path } = entry;
+    if (extname(path).toLowerCase() !== '.mapproject') throw fileDenied('只能删除地图标注项目文件。');
+    const info = await fileEntry(path);
+    if (!info) return;
+    if (!info.isFile()) throw fileDenied('最近项目位置已变化，请重新打开该项目后再删除。');
+    const identity = await localFileIdentity(path);
+    if (identity.keys.some(key => documents.has(key))) throw fileDenied('项目正在打开，请先关闭项目。');
+    if (identity.path !== path || (entry.fileKey && !identity.keys.includes(entry.fileKey))) {
+      throw fileDenied('最近项目文件已替换，请重新打开该项目后再删除。');
+    }
+    const sidecars = await Promise.all([path + '-wal', path + '-shm'].map(async file => ({
+      file, original: await fileEntry(file),
+    })));
+    if (sidecars.some(({ original }) => original && !original.isFile())) {
+      throw fileDenied('项目辅助文件位置已变化，无法删除。');
+    }
+    const current = await fileEntry(path);
+    if (!current) return;
+    if (!sameFile(info, current)) throw fileDenied('删除前项目文件已替换，请重新定位。');
+    await unlink(path);
+    const cleanup = await Promise.allSettled(sidecars.map(async ({ file, original }) => {
+      const present = await fileEntry(file);
+      if (!present) return;
+      if (!sameFile(original, present)) throw fileDenied('项目辅助文件已替换。');
+      await rm(file, { force: true });
+    }));
+    if (cleanup.some(result => result.status === 'rejected')) {
+      throw new AppError(ERROR_CODES.IO_ERROR, '项目文件已删除，部分关联的 SQLite 文件未能清理。');
+    }
+  }
+
+  function removeRecent({ recentId, deleteFile }) {
+    return serializeOpen(async () => {
+      const entry = preferences.findRecent(recentId);
+      if (!entry) throw missing();
+      if (deleteFile === true) await deleteRecentFile(entry);
+      await preferences.removeRecent(recentId);
+      return true;
     });
   }
 
@@ -183,9 +360,9 @@ export async function startDesktop({
     if (kind !== 'region-png' && kind !== 'map-png') throw invalid('不支持此 PNG 导出类型。');
     await state.files.take(token, purpose);
     const version = await state.host.send('map.getVersion', { sessionId, mapId, versionId, includeGrid: true }, requestId);
-    if (version.status === 'discarded') throw invalid('该草稿已结束。');
+    if (version.status === 'discarded') throw invalid('该地图记录已归档。');
     if ((version.status === 'draft' || expectedRevision !== undefined) && version.revision !== expectedRevision) {
-      throw new AppError(ERROR_CODES.REVISION_CONFLICT, '草稿已更新，请重新发起导出。', {
+      throw new AppError(ERROR_CODES.REVISION_CONFLICT, '地图已更新，请重新发起导出。', {
         retryable: true, actualRevision: version.revision,
       });
     }
@@ -232,18 +409,22 @@ export async function startDesktop({
 
   async function sendWorker(state, method, params, requestId) {
     const { token, backupToken, mapToken, csvToken, ...input } = params;
+    const send = input => {
+      if (state.savingAs) throw new AppError(ERROR_CODES.DB_BUSY, '正在另存项目，请稍后重试。', { retryable: true });
+      return state.host.send(method, input, requestId);
+    };
     if (method === 'map.prepareImport' || method === 'map.prepareReplace') {
       const file = await state.files.take(token, 'map-import');
-      return state.host.send(method, { ...input, path: file.path }, requestId);
+      return send({ ...input, path: file.path });
     }
     if (method === 'legacy.prepare') {
       const [backup, map, csv] = await Promise.all([
         state.files.take(backupToken, 'legacy-backup'), state.files.take(mapToken, 'map-import'),
         csvToken ? state.files.take(csvToken, 'legacy-csv') : undefined,
       ]);
-      return state.host.send(method, {
+      return send({
         ...input, backupPath: backup.path, mapPath: map.path, ...(csv ? { csvPath: csv.path } : {}),
-      }, requestId);
+      });
     }
     if (method === 'export.save' || method === 'project.backup') {
       const purpose = method === 'project.backup' ? 'project-backup' : allowedOutputKinds[input.kind];
@@ -254,15 +435,15 @@ export async function startDesktop({
           const identity = await localFileIdentity(file.path, true);
           if (identity.keys.some(key => documents.has(key))) throw fileDenied('备份不能覆盖正在打开的项目。');
         }
-        const output = await state.host.send(method, {
+        const output = await send({
           ...input, path: file.path, replace: !!file.observed, observed: file.observed,
-        }, requestId);
+        });
         state.files.release(token);
         return { ...output, outputId: state.files.rememberOutput(file.path) };
       };
       return method === 'project.backup' ? serializeOpen(save) : save();
     }
-    return state.host.send(method, input, requestId);
+    return send(input);
   }
 
   async function route(state, method, params, requestId) {
@@ -273,10 +454,12 @@ export async function startDesktop({
       case 'files.reveal': shell.showItemInFolder(state.files.reveal(params.outputId)); return true;
       case 'project.current': return state.host.current();
       case 'project.recent': return preferences.listRecent();
+      case 'project.saveAs': return saveProjectAs(state, params, requestId);
       case 'project.create':
       case 'project.open': {
-        const file = await state.files.take(token, method === 'project.create' ? 'project-create' : 'project-open');
-        return openDocument({ method, path: file.path, name: params.name, readOnly: params.readOnly, current: state, requestId });
+        const file = method === 'project.open' || token !== undefined
+          ? await state.files.take(token, method === 'project.create' ? 'project-create' : 'project-open') : null;
+        return openDocument({ method, path: file?.path, name: params.name, readOnly: params.readOnly, current: state, requestId });
       }
       case 'project.openRecent': {
         const entry = preferences.findRecent(params.recentId);
@@ -289,6 +472,20 @@ export async function startDesktop({
         state.host.requireBinding(sessionId);
         return closeProject(state);
       });
+      case 'project.revealRecent': {
+        const entry = preferences.findRecent(params.recentId);
+        if (!entry) throw missing();
+        const file = await localFileIdentity(entry.path);
+        shell.showItemInFolder(file.path);
+        return true;
+      }
+      case 'project.removeRecent': return removeRecent(params);
+      case 'preferences.getSettings': return preferences.getSettings();
+      case 'preferences.pickProjectDir': return pickProjectDir(state);
+      case 'preferences.setUi': return preferences.setUiPreferences(params);
+      case 'app.openRepoUrl': await shell.openExternal(REPO_GITHUB_URL); return true;
+      case 'app.openCompanyUrl': await shell.openExternal(COMPANY_WEBSITE_URL); return true;
+      case 'app.openUserManual': return openUserManual();
       case 'preferences.get':
       case 'preferences.setLayout': {
         const path = sessionId ? state.host.requireBinding(sessionId).path : '';

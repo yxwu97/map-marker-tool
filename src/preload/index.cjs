@@ -28,9 +28,12 @@ function onCloseRequested(listener) {
 contextBridge.exposeInMainWorld('mapMarker', {
   appVersion,
   files: namespace('files', ['pick', 'release', 'reveal']),
-  project: namespace('project', ['create', 'open', 'openRecent', 'current', 'recent', 'close', 'backup']),
+  project: namespace('project', [
+    'create', 'open', 'openRecent', 'revealRecent', 'removeRecent', 'current', 'recent', 'close', 'backup', 'saveAs',
+  ]),
   map: namespace('map', [
-    'list', 'listVersions', 'getVersion', 'prepareImport', 'commitImport', 'prepareReplace', 'commitReplace',
+    'list', 'listVersions', 'getVersion', 'delete', 'prepareImport', 'commitImport', 'prepareReplace', 'commitReplace',
+    'restoreBeforeReplace',
   ]),
   draft: namespace('draft', ['preview', 'apply', 'undo', 'redo', 'discard']),
   version: namespace('version', ['preparePublish', 'publish', 'derive']),
@@ -39,7 +42,8 @@ contextBridge.exposeInMainWorld('mapMarker', {
   ]),
   legacy: namespace('legacy', ['prepare', 'commit']),
   export: namespace('export', ['prepare', 'save', 'savePng']),
-  preferences: namespace('preferences', ['get', 'setLayout', 'setView']),
+  preferences: namespace('preferences', ['get', 'setLayout', 'setView', 'getSettings', 'pickProjectDir', 'setUi']),
+  app: namespace('app', ['openRepoUrl', 'openCompanyUrl', 'openUserManual']),
   job: { cancel: call('job.cancel'), subscribe: listener => subscribe(jobChannel, listener) },
   clipboard: namespace('clipboard', ['writeText']),
   window: { onCloseRequested, confirmClose: call('window.confirmClose') },

@@ -32,8 +32,12 @@ export function diffDraft(before, after) {
   const patch = {
     shelves: deltaEntities(before.snapshot.shelves, after.snapshot.shelves),
     regions: deltaEntities(before.snapshot.regions, after.snapshot.regions),
+    auxiliaries: deltaEntities(before.snapshot.auxiliaries ?? [], after.snapshot.auxiliaries ?? []),
     metadata: {},
   };
+  const hadAuxiliaries = before.snapshot.auxiliaries !== undefined;
+  const hasAuxiliaries = after.snapshot.auxiliaries !== undefined;
+  if (hadAuxiliaries !== hasAuxiliaries) patch.auxiliaryPresence = { before: hadAuxiliaries, after: hasAuxiliaries };
   for (const key of snapshotMeta) {
     if (!equal(before.snapshot[key], after.snapshot[key])) {
       patch.metadata[key] = { before: before.snapshot[key], after: after.snapshot[key] };
@@ -46,11 +50,14 @@ export function diffDraft(before, after) {
 }
 
 export function describeChanges(patch, side = 'after') {
+  const auxiliaries = patch.auxiliaries ?? [];
   return {
     shelves: patch.shelves.flatMap(change => change[side] ? [change[side].value] : []),
     regions: patch.regions.flatMap(change => change[side] ? [change[side].value] : []),
+    auxiliaries: auxiliaries.flatMap(change => change[side] ? [change[side].value] : []),
     removedShelfIds: patch.shelves.filter(change => !change[side]).map(change => change.id),
     removedRegionIds: patch.regions.filter(change => !change[side]).map(change => change.id),
+    removedAuxiliaryIds: auxiliaries.filter(change => !change[side]).map(change => change.id),
     ...(patch.parse ? { parse: patch.parse[side] } : {}),
     ...(patch.calibration ? { calibration: patch.calibration[side] } : {}),
   };
@@ -68,6 +75,10 @@ function applyEntities(entities, changes, side) {
 
 function applyPatch(state, patch, side) {
   for (const entity of ['shelves', 'regions']) state.snapshot[entity] = applyEntities(state.snapshot[entity], patch[entity], side);
+  if (patch.auxiliaryPresence?.[side] === false) delete state.snapshot.auxiliaries;
+  else if (patch.auxiliaries?.length || patch.auxiliaryPresence?.[side]) {
+    state.snapshot.auxiliaries = applyEntities(state.snapshot.auxiliaries ?? [], patch.auxiliaries ?? [], side);
+  }
   for (const [key, change] of Object.entries(patch.metadata)) state.snapshot[key] = change[side];
   for (const key of fields) if (patch[key]) state[key] = patch[key][side];
   return state;
@@ -97,7 +108,8 @@ function operationResult(row, revision, cursor, operationCount, changes, issues)
 export function writeDraftStep(db, row, after, kind, issues = []) {
   const patch = diffDraft(readDraftState(row), after);
   const changed = describeChanges(patch);
-  if (!patch.shelves.length && !patch.regions.length && !Object.keys(patch.metadata).length && !patch.parse && !patch.calibration) {
+  if (!patch.shelves.length && !patch.regions.length && !patch.auxiliaries.length && !patch.auxiliaryPresence &&
+      !Object.keys(patch.metadata).length && !patch.parse && !patch.calibration) {
     return operationResult(row, row.revision, row.operation_cursor, countOperations(db, row.id), changed, issues);
   }
   const cursor = row.operation_cursor + 1;

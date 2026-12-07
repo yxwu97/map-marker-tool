@@ -19,14 +19,13 @@ export function exportSelection(workbench, options = {}) {
 function defaultFilename(format, { map, version, region }) {
   const source = (version.asset?.fileName ?? version.sourceFilename ?? map?.name ?? '地图')
     .replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').slice(0, 120);
-  const revision = version.status === 'draft' ? '-修订' + version.revision : '';
-  return `${source}-${version.versionLabel}${revision}-${format.suffix ?? region.displayCode}.${format.extension}`;
+  return `${source}-${format.suffix ?? region.displayCode}.${format.extension}`;
 }
 
 export async function saveExport(workbench, kind, selection) {
   const format = formats[kind];
   const { scope, version, view, previewId, region } = selection;
-  if (!format || !version || !scope?.versionId) return { ok: false, message: '请选择需要导出的地图版本。' };
+  if (!format || !version || !scope?.versionId) return { ok: false, message: '请选择需要导出的地图。' };
   if (kind.startsWith('region-') && !region) return { ok: false, message: '请选择需要导出的区域。' };
 
   const picked = await workbench.request('files.pick', {

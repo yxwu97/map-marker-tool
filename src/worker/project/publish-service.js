@@ -7,7 +7,7 @@ import {
 } from '../../shared/exports/index.js';
 import { MAX_MAP_BYTES, readGrid } from '../../shared/map/index.js';
 import { initialSnapshot } from './draft-commands.js';
-import { defaultCalibration } from './index.js';
+import { defaultCalibration, replacementNote } from './index.js';
 import { geometryIssues, invalidateCalibration, requireRaster, scopedPreview, validCalibrationReview, versionBinding } from './tools-service.js';
 
 const columns = NODE_CSV_HEADER.split(',');
@@ -130,13 +130,24 @@ function storeAsset(db, asset, format, bytes) {
   return id;
 }
 
+function requireReplaceRevision(params, row) {
+  if (params.expectedRevision !== undefined && params.expectedRevision !== row.revision) {
+    throw new AppError(ERROR_CODES.REVISION_CONFLICT, '地图已更新，请重新预览。', {
+      retryable: true, actualRevision: row.revision,
+    });
+  }
+}
+
 function prepareReplace(params, context) {
   if (context.session.readOnly) throw new AppError(ERROR_CODES.READ_ONLY, '当前项目只读。');
   const map = context.requireMap(params.mapId);
-  const sourceId = params.versionId ?? map.current_published_id;
-  if (!sourceId || typeof params.path !== 'string' || !params.path) throw invalid('请选择来源发布版本和更换底图。');
+  const sourceId = params.versionId ?? context.db.prepare(
+    "SELECT id FROM map_versions WHERE map_id = ? AND status = 'draft'",
+  ).get(map.id)?.id ?? map.current_published_id;
+  if (!sourceId || typeof params.path !== 'string' || !params.path) throw invalid('请选择当前地图和更换底图。');
   const row = context.requireVersion({ ...params, versionId: sourceId });
-  if (row.status !== 'published') throw invalid('更换底图须从发布版本创建新的草稿。');
+  if (row.status === 'discarded') throw invalid('请选择当前地图再更换底图。');
+  requireReplaceRevision(params, row);
   const source = context.readDraftState(row);
   const sourceFilename = basename(params.path);
   const format = extname(sourceFilename).toLowerCase() === '.stcmx' ? 'STCMX' : 'STCM';
@@ -173,16 +184,19 @@ function prepareReplace(params, context) {
 async function commitReplace(params, context) {
   const result = await context.mutate(() => {
     const preview = context.getPreview(params.previewId, 'replace');
-    if (params.mapId !== preview.mapId) throw invalid('更换底图预览不属于当前地图。');
-    if (!['copy', 'recognize'].includes(params.mode)) throw invalid('请选择复制发布版标注或重新识别。');
+    if (params.mapId !== preview.mapId || (params.versionId && params.versionId !== preview.versionId)) {
+      throw invalid('更换底图预览不属于当前地图。');
+    }
+    if (!['copy', 'recognize'].includes(params.mode)) throw invalid('请选择复制当前地图标注或重新识别。');
     if (params.mode === 'copy' && (!preview.canCopy || params.overlayConfirmed !== true)) {
       throw invalid('复制标注需要已证实的同基准底图，并须确认叠图。');
     }
     const row = context.requireVersion({ ...params, versionId: preview.versionId });
-    const previous = context.readDraftState(row);
+    requireReplaceRevision(params, row);
     let snapshot;
     let calibration;
     if (params.mode === 'copy') {
+      const previous = context.readDraftState(row);
       snapshot = previous.snapshot;
       for (const shelf of snapshot.shelves) if (shelf.lifecycle === 'active') shelf.reviewState = 'pending';
       calibration = invalidateCalibration(previous.calibration, preview.parse);
@@ -191,20 +205,43 @@ async function commitReplace(params, context) {
       calibration = defaultCalibration();
     }
     const assetId = storeAsset(context.db, preview.asset, preview.format, preview.bytes);
+    if (row.status === 'draft') context.archiveDraft(row);
     const version = context.insertDraft({
       mapId: row.map_id, assetId, sourceFilename: preview.sourceFilename, parse: preview.parse, snapshot, calibration,
-      parentVersionId: row.id,
+      parentVersionId: row.id, note: replacementNote,
+      legacySourceId: params.mode === 'copy' ? row.legacy_source_id : null,
     });
-    return { version, maps: context.mapRecords(), mapId: row.map_id, currentPublishedId: context.requireMap(row.map_id).current_published_id };
+    return replacementResult(context, row.map_id, version);
   });
   context.deletePreview(params.previewId);
   return result;
+}
+
+function replacementResult(context, mapId, version) {
+  return { version, maps: context.mapRecords(), mapId, currentPublishedId: context.requireMap(mapId).current_published_id };
+}
+
+function restoreBeforeReplace(params, context) {
+  return context.mutate(() => {
+    const row = context.requireDraft();
+    if (row.note !== replacementNote || !row.parent_version_id) {
+      throw invalid('当前地图没有可恢复的换图前数据。');
+    }
+    const source = context.requireVersion({ ...params, versionId: row.parent_version_id });
+    if (source.status === 'draft') throw invalid('当前地图没有可恢复的换图前数据。');
+    const earlierReplacement = source.status === 'discarded' && source.note === replacementNote && source.parent_version_id;
+    context.archiveDraft(row);
+    const version = context.cloneDraft(source, earlierReplacement
+      ? { note: replacementNote, parentVersionId: source.parent_version_id } : {});
+    return replacementResult(context, row.map_id, version);
+  });
 }
 
 export function createPublishMethods({ now = () => new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = {}) {
   return {
     'map.prepareReplace': prepareReplace,
     'map.commitReplace': commitReplace,
+    'map.restoreBeforeReplace': restoreBeforeReplace,
     'version.preparePublish': (params, context) => {
       const row = context.requireDraft();
       const { snapshot, parse, calibration } = context.readDraftState(row);

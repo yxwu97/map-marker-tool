@@ -15,7 +15,7 @@ export function mountCalibration(options) {
   const { workbench, close, context } = options;
   const page = makePage(options, {
     id: 'calibration', title: '导出坐标校准', detail: '将控制点的原坐标与节点 CSV 的米制偏移结果对照。',
-    previewTitle: '控制点与导出坐标对照', action: '保存到草稿', writable: true,
+    previewTitle: '控制点与导出坐标对照', action: '保存校准', writable: true,
   });
   const { version, parse } = context;
   const stored = version.calibration;
@@ -127,7 +127,7 @@ export function mountCalibration(options) {
         : '填写实测 X、Y 坐标后可查看残差。';
       residual.classList.toggle('tool-warning', Boolean(beyond));
     } else {
-      residual.textContent = '核对代表点后勾选人工确认，偏移才会通过发布预检。';
+      residual.textContent = '核对代表点后勾选人工确认，完成导出偏移核对。';
       residual.classList.remove('tool-warning');
     }
     compare.replaceChildren(...fields.map(([label, value]) => element('div', {},

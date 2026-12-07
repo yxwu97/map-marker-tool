@@ -7,7 +7,7 @@ import {
 import { MAX_MAP_BYTES, readGrid } from '../../shared/map/index.js';
 import { DEFAULT_EXPORT_OFFSET_M } from '../../shared/exports/index.js';
 import { createComputeQueue } from '../compute/index.js';
-import { createProjectDb, mapDatabaseError, openProjectDb, readProject, withTransaction } from '../db/index.js';
+import { backupProject, createProjectDb, deleteMapCascade, mapDatabaseError, openProjectDb, readProject, withTransaction } from '../db/index.js';
 import { draftCommandKinds, evaluateDraftCommand, initialSnapshot, requiredPreviewCommands } from './draft-commands.js';
 import { describeChanges, diffDraft, moveDraftCursor, readDraftState, writeDraftStep } from './draft-history.js';
 
@@ -18,6 +18,7 @@ const versionFields = `id, map_id, version_no, parent_version_id, asset_id, lega
   status, revision, operation_cursor, note, created_at, updated_at, published_at`;
 const transportKeys = ['sessionId', 'requestId', 'mutationId'];
 const ignoredInCommand = ['sessionId', 'mapId', 'versionId', 'expectedRevision', 'requestId', 'mutationId', 'previewId'];
+export const replacementNote = 'map.replace';
 
 function invalid(message) {
   return new AppError(ERROR_CODES.INVALID_ARGUMENT, message);
@@ -62,7 +63,45 @@ function versionSummary(row) {
     status: row.status, revision: row.revision, operationCursor: row.operation_cursor,
     sourceFilename: row.source_filename, note: row.note, createdAt: row.created_at,
     updatedAt: row.updated_at, publishedAt: row.published_at,
+    canRestoreBeforeReplace: row.status === 'draft' && row.note === replacementNote && Boolean(row.parent_version_id),
   };
+}
+
+function insertWorkingDraft(db, {
+  mapId, assetId, sourceFilename, snapshotJson, parseJson, calibrationJson,
+  parentVersionId = null, legacySourceId = null, note = '',
+}) {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO map_versions (id, map_id, version_no, parent_version_id, asset_id, legacy_source_id,
+    source_filename, status, snapshot_json, parse_json, calibration_json, note, created_at, updated_at)
+    SELECT ?, id, next_version_no, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ? FROM maps WHERE id = ?`)
+    .run(id, parentVersionId, assetId, legacySourceId, sourceFilename, snapshotJson, parseJson,
+      calibrationJson, note, now, now, mapId);
+  db.prepare('UPDATE maps SET next_version_no = next_version_no + 1 WHERE id = ?').run(mapId);
+  return versionSummary(db.prepare(`SELECT ${versionFields} FROM map_versions WHERE id = ?`).get(id));
+}
+
+function cloneWorkingDraft(db, row, { parentVersionId = row.id, note = '' } = {}) {
+  return insertWorkingDraft(db, {
+    mapId: row.map_id, assetId: row.asset_id, sourceFilename: row.source_filename, legacySourceId: row.legacy_source_id,
+    snapshotJson: row.snapshot_json, parseJson: row.parse_json, calibrationJson: row.calibration_json,
+    parentVersionId, note,
+  });
+}
+
+function ensureWorkingDrafts(db) {
+  const missing = db.prepare(`
+    SELECT published.id FROM maps JOIN map_versions AS published ON published.id = maps.current_published_id
+    WHERE published.status = 'published' AND NOT EXISTS (
+      SELECT 1 FROM map_versions AS current WHERE current.map_id = maps.id AND current.status = 'draft'
+    )
+  `);
+  if (!missing.get()) return;
+  withTransaction(db, () => {
+    const source = db.prepare('SELECT * FROM map_versions WHERE id = ?');
+    for (const { id } of missing.all()) cloneWorkingDraft(db, source.get(id));
+  });
 }
 
 function mapSummary(row) {
@@ -151,9 +190,17 @@ export function createProjectService({ emit = () => {}, extensions = {} } = {}) 
   }
 
   function newSession(db, readOnly) {
-    const session = { id: randomUUID(), db, readOnly, queue: Promise.resolve(), previews: new Map(), closing: false };
-    sessions.set(session.id, session);
-    return { sessionId: session.id, readOnly, project: projectView(db), maps: listMaps(db) };
+    try {
+      const project = projectView(db);
+      if (!readOnly) ensureWorkingDrafts(db);
+      const maps = listMaps(db);
+      const session = { id: randomUUID(), db, readOnly, queue: Promise.resolve(), previews: new Map(), closing: false };
+      sessions.set(session.id, session);
+      return { sessionId: session.id, readOnly, project, maps };
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   async function closeSession(session) {
@@ -291,30 +338,32 @@ export function createProjectService({ emit = () => {}, extensions = {} } = {}) 
     }
 
     function insertDraft({
-      mapId, assetId, sourceFilename, parse, snapshot, calibration, parentVersionId = null, legacySourceId = null,
+      mapId, assetId, sourceFilename, parse, snapshot, calibration, parentVersionId, legacySourceId, note,
     }) {
-      const map = requireMap(mapId);
+      requireMap(mapId);
       const existing = db.prepare("SELECT id FROM map_versions WHERE map_id = ? AND status = 'draft'").get(mapId);
       if (existing) throw new AppError(ERROR_CODES.DRAFT_EXISTS, '此地图已有一份草稿。', {
         issues: [{ severity: 'error', code: ERROR_CODES.DRAFT_EXISTS, objectId: existing.id, message: '请先处理现有草稿。' }],
       });
-      if (parentVersionId && !db.prepare("SELECT 1 FROM map_versions WHERE map_id = ? AND id = ? AND status = 'published'")
-        .get(mapId, parentVersionId)) throw invalid('草稿父版须为本地图的已发布版本。');
+      if (parentVersionId && !db.prepare("SELECT 1 FROM map_versions WHERE map_id = ? AND id = ? AND status <> 'draft'")
+        .get(mapId, parentVersionId)) throw invalid('找不到当前地图的来源记录。');
       validateSnapshot(snapshot);
-      const id = randomUUID();
-      const now = new Date().toISOString();
-      db.prepare(`INSERT INTO map_versions (id, map_id, version_no, parent_version_id, asset_id, legacy_source_id,
-        source_filename, status, snapshot_json, parse_json, calibration_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`)
-        .run(id, mapId, map.next_version_no, parentVersionId, assetId, legacySourceId, sourceFilename,
-          JSON.stringify(snapshot), JSON.stringify(parse), JSON.stringify(calibration), now, now);
-      db.prepare('UPDATE maps SET next_version_no = next_version_no + 1 WHERE id = ?').run(mapId);
-      return versionSummary(db.prepare(`SELECT ${versionFields} FROM map_versions WHERE id = ?`).get(id));
+      return insertWorkingDraft(db, {
+        mapId, assetId, sourceFilename, parentVersionId, legacySourceId, note, snapshotJson: JSON.stringify(snapshot),
+        parseJson: JSON.stringify(parse), calibrationJson: JSON.stringify(calibration),
+      });
+    }
+
+    function archiveDraft(row) {
+      db.prepare('DELETE FROM draft_operations WHERE version_id = ?').run(row.id);
+      db.prepare(`UPDATE map_versions SET status = 'discarded', revision = revision + 1,
+        operation_cursor = 0, updated_at = ? WHERE id = ? AND status = 'draft'`).run(new Date().toISOString(), row.id);
     }
 
     return Object.assign(context, {
       requireMap, requireVersion, requireDraft, versionView, assetBytes, serialize, mutate, savePreview, getPreview,
-      insertDraft, readDraftState,
+      insertDraft, archiveDraft, readDraftState,
+      cloneDraft: (row, options) => cloneWorkingDraft(db, row, options),
       mapRecords: () => listMaps(db),
       enqueueJob: spec => enqueueJob(session, requestId, spec),
       deletePreview: id => session.previews.delete(id),
@@ -366,7 +415,7 @@ export function createProjectService({ emit = () => {}, extensions = {} } = {}) 
         db.prepare(`INSERT INTO maps (id, project_id, name, floor_label, created_at) VALUES (?, ?, ?, ?, ?)`)
           .run(mapId, readProject(db).id, input.name, input.floorLabel, new Date().toISOString());
       } else if (context.requireMap(mapId).current_published_id !== null) {
-        throw invalid('已有发布版本的地图须通过更换底图操作导入。');
+        throw invalid('已有底图的地图请使用更换底图。');
       }
       const assetFound = db.prepare('SELECT id FROM map_assets WHERE sha256 = ?').get(input.asset.sha256);
       const assetId = assetFound?.id ?? randomUUID();
@@ -420,8 +469,30 @@ export function createProjectService({ emit = () => {}, extensions = {} } = {}) 
     return result;
   }
 
+  async function deleteMap(params, context) {
+    const { confirm, mapId } = params;
+    if (confirm !== true || typeof mapId !== 'string' || !mapId.trim()) throw invalid('删除地图前须明确确认。');
+    if (context.session.readOnly) throw new AppError(ERROR_CODES.READ_ONLY, '当前项目以只读模式打开。');
+    const result = await context.mutate(() => {
+      deleteMapCascade(context.db, mapId);
+      return { deletedMapId: mapId, maps: context.mapRecords() };
+    });
+    const { session } = context;
+    for (const job of jobs.values()) {
+      if (job.session === session && job.envelope.mapId === mapId) cancelJob(session, { jobId: job.id });
+    }
+    for (const [id, preview] of session.previews) {
+      if (preview.scope.mapId === mapId) session.previews.delete(id);
+    }
+    return result;
+  }
+
   const base = {
+    'project.saveAs': (params, context) => context.serialize(() => backupProject(context.db, params.path, {
+      replace: params.replace, observed: params.observed, projectName: params.name,
+    })),
     'map.list': (_params, context) => context.mapRecords(),
+    'map.delete': deleteMap,
     'map.listVersions': (params, context) => {
       const map = context.requireMap(params.mapId);
       const records = context.db.prepare(`SELECT ${versionFields} FROM map_versions
@@ -438,9 +509,7 @@ export function createProjectService({ emit = () => {}, extensions = {} } = {}) 
     'draft.discard': (params, context) => context.mutate(() => {
       const row = context.requireDraft();
       if (params.confirm !== true) throw invalid('结束草稿前须明确确认。');
-      context.db.prepare('DELETE FROM draft_operations WHERE version_id = ?').run(row.id);
-      context.db.prepare(`UPDATE map_versions SET status = 'discarded', revision = revision + 1,
-        operation_cursor = 0, updated_at = ? WHERE id = ?`).run(new Date().toISOString(), row.id);
+      context.archiveDraft(row);
       return {
         versionId: row.id, mapId: row.map_id, revision: row.revision + 1,
         status: 'discarded', operationCursor: 0, operationCount: 0, maps: context.mapRecords(),

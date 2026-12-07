@@ -147,6 +147,31 @@ test('真实旧版布局双键保留原手工架和合并关系，按现有区�
   assert.equal(legacy.routes.R001.startRack, 401);
 });
 
+test('旧双键保留合法交叠的空区域，拒绝完整重复包含并指出旧书架和两个区域', async () => {
+  const { payload, keys } = await envelope();
+  const corners = (left, bottom, right, top) => [[left, top], [right, top], [right, bottom], [left, bottom]];
+  const region = (id, boundary) => ({ id, rev: 1, status: '待 Codex 标注', corners: boundary });
+  const annotations = {
+    version: 1, maxRegionNumber: 2, shelves: {},
+    createdShelves: [{ id: 'M001', corners: corners(20, 15, 34, 21) }],
+    regions: [region('R001', corners(17, 12, 38, 24)), region('R002', corners(33, 12, 42, 24))],
+  };
+  payload.storage[keys.annotation] = JSON.stringify(annotations);
+  const { snapshot } = await prepareLegacyMigration({ payload, mapBytes: zhuji });
+  const [first, second] = snapshot.regions;
+  assert.equal(shelfOf(snapshot, 'M001').regionId, first.id);
+  assert.equal(second.displayCode, 'R002');
+  assert.deepEqual(second.boundaryGrid, annotations.regions[1].corners);
+  assert.ok(snapshot.shelves.every(shelf => shelf.regionId !== second.id));
+
+  annotations.regions[1].corners = corners(18, 12, 38, 24);
+  payload.storage[keys.annotation] = JSON.stringify(annotations);
+  await assert.rejects(prepareLegacyMigration({ payload, mapBytes: zhuji }), /旧区域无法恢复.*M001.*R001、R002.*同时完整包含/);
+  annotations.regions[1].corners = corners(18, 12, 18, 24);
+  payload.storage[keys.annotation] = JSON.stringify(annotations);
+  await assert.rejects(prepareLegacyMigration({ payload, mapBytes: zhuji }), /旧区域存在无效边界/);
+});
+
 test('偏移针对 1.0.1、缺键、自定义和损坏键重建，历史不符及未知来源要求确认', async () => {
   const historicalCsv = await readFile(officialCsvPath, 'utf8');
   const { payload, keys } = await envelope(zhuji, '1.0.1');

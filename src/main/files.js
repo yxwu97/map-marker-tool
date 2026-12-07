@@ -11,6 +11,7 @@ const purposes = Object.freeze({
   'legacy-backup': { title: '选择旧标注备份', extensions: ['json'], maxBytes: 64 * 1024 * 1024 },
   'legacy-csv': { title: '选择历史节点 CSV', extensions: ['csv'], maxBytes: 64 * 1024 * 1024 },
   'project-backup': { save: true, title: '备份地图标注项目', extensions: ['mapproject'] },
+  'project-save-as': { save: true, title: '项目另存为', extensions: ['mapproject'] },
   'export-csv': { save: true, title: '导出节点 CSV', extensions: ['csv'] },
   'export-region-json': { save: true, title: '导出区域 JSON', extensions: ['json'] },
   'export-region-png': { save: true, title: '导出区域裁图 PNG', extensions: ['png'] },

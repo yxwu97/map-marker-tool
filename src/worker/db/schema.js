@@ -6,6 +6,16 @@ export const REQUIRED_TABLES = [
   'draft_operations', 'mutation_receipts', 'legacy_imports',
 ];
 
+export const PUBLISHED_VERSION_TRIGGERS = `
+  CREATE TRIGGER published_version_no_update
+  BEFORE UPDATE ON map_versions WHEN OLD.status = 'published'
+  BEGIN SELECT RAISE(ABORT, 'published version is immutable'); END;
+
+  CREATE TRIGGER published_version_no_delete
+  BEFORE DELETE ON map_versions WHEN OLD.status = 'published'
+  BEGIN SELECT RAISE(ABORT, 'published version is immutable'); END;
+`;
+
 export const INITIAL_SCHEMA = `
   CREATE TABLE projects (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -81,13 +91,7 @@ export const INITIAL_SCHEMA = `
 
   CREATE UNIQUE INDEX one_draft_per_map ON map_versions(map_id) WHERE status = 'draft';
 
-  CREATE TRIGGER published_version_no_update
-  BEFORE UPDATE ON map_versions WHEN OLD.status = 'published'
-  BEGIN SELECT RAISE(ABORT, 'published version is immutable'); END;
-
-  CREATE TRIGGER published_version_no_delete
-  BEFORE DELETE ON map_versions WHEN OLD.status = 'published'
-  BEGIN SELECT RAISE(ABORT, 'published version is immutable'); END;
+  ${PUBLISHED_VERSION_TRIGGERS}
 
   CREATE TABLE draft_operations (
     version_id TEXT NOT NULL REFERENCES map_versions(id) ON DELETE CASCADE,

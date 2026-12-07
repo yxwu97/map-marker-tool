@@ -1,5 +1,6 @@
-import { computeRegionalNumbering, snapshotGeometry } from '../../../shared/annotations/index.js';
-import { mapMetrics } from '../../../shared/map/index.js';
+import { commandState } from '../../commands/index.js';
+import { matchesShelfBusinessQuery } from '../../../shared/annotations/business-code.js';
+import { shelfBusinessFaceLines, shelfFaceModeLabel } from '../views/shelf-corners.js';
 import { byId, button, element, input, select } from './dom.js';
 
 const CHUNK = 250;
@@ -20,13 +21,14 @@ export function createInspector(app) {
   let activeList;
   let shelfRoot;
   let regionsControl;
+  let deletedCleanup;
   let heading;
   let meter;
   let meterLabel;
   let multiselect = false;
   let regionFormKey;
-
-  function labelId(shelf) { return [shelf.displayCode, shelf.businessCode].filter(Boolean).join(' · '); }
+  let regionScope;
+  const expandedRegions = new Set();
 
   function setPage(name) {
     if (page !== name) {
@@ -57,16 +59,56 @@ export function createInspector(app) {
     event.preventDefault();
     event.stopPropagation();
     app.showObjectMenu({
-      surface: 'row', shelfId: shelf.id,
+      surface: shelf.lifecycle === 'deleted' ? 'deletedRow' : 'row', shelfId: shelf.id,
       point: event.type === 'contextmenu' ? [event.clientX, event.clientY] : undefined,
       trigger: event.currentTarget === row ? row : event.currentTarget,
     });
   }
 
+  function shelfRow(shelf, state, cleanupState) {
+    const { selectedIds, hoveredShelfId, shelfLabels } = state;
+    const isActive = shelf.lifecycle === 'active';
+    const isDeleted = shelf.lifecycle === 'deleted';
+    const status = statusText(isActive ? shelf.reviewState : shelf.lifecycle);
+    const label = shelfLabels?.byShelf?.get(shelf.id);
+    const rackCode = label?.rackCode;
+    const businessFaces = shelfBusinessFaceLines(label?.business);
+    const businessTitle = [shelfFaceModeLabel(label?.faceMode ?? shelf.faceMode),
+      ...(businessFaces.length ? businessFaces : [shelf.businessCode])].filter(Boolean).join('\n');
+    const row = element('div', {
+      className: 'shelf-row' + (selectedIds.includes(shelf.id) ? ' selected' : '') + (hoveredShelfId === shelf.id ? ' hovered' : ''),
+      tabindex: '0', 'data-shelf-id': shelf.id, 'data-display-code': shelf.displayCode, 'data-lifecycle': shelf.lifecycle,
+      'aria-selected': String(selectedIds.includes(shelf.id)), role: 'option',
+    }, element('span', { className: 'shelf-rack-code', title: rackCode }, rackCode ?? '—'),
+    element('span', { title: shelf.displayCode }, shelf.displayCode),
+    element('span', { title: businessTitle }, shelf.businessCode ?? '—'),
+    element('span', { className: shelf.reviewState === 'pending' && isActive ? 'pending' : '' }, status));
+    const openMenu = event => rowMenu(event, row, shelf);
+    if (isActive || isDeleted) row.addEventListener('contextmenu', openMenu);
+    if (isActive) {
+      row.addEventListener('click', event => { if (!event.target.closest('button')) selectShelf(shelf, event); });
+      row.addEventListener('dblclick', event => { if (!event.target.closest('button')) void app.run('shelf.locate', { shelfId: shelf.id }); });
+      row.addEventListener('pointerenter', () => app.hoverShelf(shelf.id));
+      row.addEventListener('pointerleave', () => app.hoverShelf(null));
+      row.append(button('⋯', openMenu, { 'data-row-menu': true, 'aria-label': shelf.displayCode + ' 更多操作' }));
+    } else if (isDeleted) {
+      row.append(element('div', { className: 'deleted-row-actions' },
+        button('↶', undefined, { 'data-row-menu': true, 'data-command': 'shelf.restoreDeleted',
+          'data-target-shelf-id': shelf.id, disabled: !cleanupState.enabled,
+          'aria-label': '恢复 ' + shelf.displayCode, title: cleanupState.reason || '恢复书架…' }),
+        button('⋯', openMenu, { 'data-deleted-row-menu': true, 'aria-label': shelf.displayCode + ' 更多操作' })));
+    } else {
+      row.append(button('↶', () => app.openRestore(shelf.id), {
+        'data-row-menu': true, 'aria-label': '恢复 ' + shelf.displayCode,
+      }));
+    }
+    return row;
+  }
+
   function renderShelfRows() {
     if (!activeList) return;
     const state = app.context();
-    const { snapshot, selectedIds, hoveredShelfId } = state;
+    const { snapshot, shelfLabels } = state;
     const shelves = snapshot?.shelves ?? [];
     const active = shelves.filter(shelf => shelf.lifecycle === 'active');
     const reviewed = active.filter(shelf => shelf.reviewState === 'reviewed').length;
@@ -74,58 +116,45 @@ export function createInspector(app) {
     meter.value = reviewed;
     meterLabel.textContent = `已复核 ${reviewed} / ${active.length}`;
     const term = query.trim().normalize('NFKC').toLowerCase();
-    const regions = new Map(snapshot?.regions.map(region => [region.id, region.displayCode]) ?? []);
-    let list = shelves.filter(shelf => {
+    const list = shelves.filter(shelf => {
       if (['deleted', 'merged'].includes(review)) {
         if (shelf.lifecycle !== review) return false;
       } else if (shelf.lifecycle !== 'active' || (review !== 'all' && shelf.reviewState !== review)) return false;
       if (area === 'unassigned' && shelf.regionId) return false;
       if (area && area !== 'unassigned' && shelf.regionId !== area) return false;
-      return !term || labelId(shelf).normalize('NFKC').toLowerCase().includes(term);
+      const label = shelfLabels?.byShelf?.get(shelf.id);
+      return !term || [label?.rackCode, shelf.displayCode]
+        .some(code => code?.normalize('NFKC').toLowerCase().includes(term)) ||
+        matchesShelfBusinessQuery(shelf, label, term);
     });
     if (sort === 'code') list.sort((a, b) => a.displayCode.localeCompare(b.displayCode, 'zh-CN', { numeric: true }));
-    if (sort === 'region' && snapshot?.shelves.length) {
-      const geometry = snapshotGeometry(snapshot);
-      const numbering = computeRegionalNumbering(geometry.regions, geometry.shelves, mapMetrics(state.parse));
-      if (numbering.ok) {
-        const ordered = [...numbering.byRegion.values()].flatMap(region => region.shelfIds).concat(numbering.unassignedIds);
-        const index = new Map(ordered.map((id, i) => [id, i]));
-        list.sort((a, b) => (index.get(a.id) ?? Infinity) - (index.get(b.id) ?? Infinity));
-      }
+    if (sort === 'region' && shelfLabels?.ok) {
+      const ordered = [...shelfLabels.byRegion.values()].flatMap(region => region.shelfIds);
+      const index = new Map(ordered.map((id, i) => [id, i]));
+      list.sort((a, b) => (index.get(a.id) ?? ordered.length) - (index.get(b.id) ?? ordered.length));
     }
     visible = list.map(shelf => shelf.id);
     const currentRow = document.activeElement?.closest?.('[data-shelf-id]');
     const focusedId = currentRow?.dataset.shelfId;
     const focusedMore = document.activeElement?.matches?.('[data-row-menu]');
+    const focusedDeletedMenu = document.activeElement?.matches?.('[data-deleted-row-menu]');
     const scroll = activeList.scrollTop;
-    activeList.replaceChildren(...list.slice(0, limit).map(shelf => {
-      const isActive = shelf.lifecycle === 'active';
-      const status = isActive ? statusText(shelf.reviewState) : statusText(shelf.lifecycle);
-      const row = element('div', {
-        className: 'shelf-row' + (selectedIds.includes(shelf.id) ? ' selected' : '') + (hoveredShelfId === shelf.id ? ' hovered' : ''),
-        tabindex: '0', 'data-shelf-id': shelf.id, 'data-display-code': shelf.displayCode,
-        'aria-selected': String(selectedIds.includes(shelf.id)), role: 'option',
-      }, element('span', {}, shelf.displayCode), element('span', { title: shelf.businessCode ?? '' }, shelf.businessCode ?? '—'),
-      element('span', {}, regions.get(shelf.regionId) ?? '—'),
-      element('span', { className: shelf.reviewState === 'pending' && isActive ? 'pending' : '' }, status));
-      row.append(button(isActive ? '⋯' : '↶', event => isActive ? rowMenu(event, row, shelf) : app.openRestore(shelf.id), {
-        'data-row-menu': true, 'aria-label': isActive ? shelf.displayCode + ' 更多操作' : '恢复 ' + shelf.displayCode,
-      }));
-      if (isActive) {
-        row.addEventListener('click', event => { if (!event.target.closest('button')) selectShelf(shelf, event); });
-        row.addEventListener('dblclick', event => { if (!event.target.closest('button')) void app.run('shelf.locate', { shelfId: shelf.id }); });
-        row.addEventListener('contextmenu', event => rowMenu(event, row, shelf));
-        row.addEventListener('pointerenter', () => app.hoverShelf(shelf.id));
-        row.addEventListener('pointerleave', () => app.hoverShelf(null));
-      }
-      return row;
-    }));
+    const cleanupState = review === 'deleted' ? commandState('shelf.clearDeleted', state) : null;
+    shelfRoot.classList.toggle('show-deleted-shelves', Boolean(cleanupState));
+    deletedCleanup.hidden = !cleanupState;
+    if (cleanupState) {
+      const control = deletedCleanup.firstElementChild;
+      control.disabled = !cleanupState.enabled;
+      control.title = cleanupState.reason || cleanupState.label;
+    }
+    activeList.replaceChildren(...list.slice(0, limit).map(shelf => shelfRow(shelf, state, cleanupState)));
     if (!list.length) activeList.append(element('p', { className: 'muted' }, '没有符合条件的书架。'));
     if (list.length > limit) activeList.append(button('显示更多书架', () => { limit += CHUNK; renderShelfRows(); }));
     activeList.scrollTop = scroll;
     if (focusedId) {
       const target = findRow(focusedId);
-      (focusedMore ? target?.querySelector('[data-row-menu]') : target)?.focus({ preventScroll: true });
+      const action = focusedMore ? '[data-row-menu]' : focusedDeletedMenu ? '[data-deleted-row-menu]' : null;
+      (action ? target?.querySelector(action) : target)?.focus({ preventScroll: true });
     }
     heading.textContent = '书架清单';
   }
@@ -134,10 +163,10 @@ export function createInspector(app) {
 
   function ensureShelfStructure() {
     if (shelfRoot && root.firstChild === shelfRoot) return;
-    const find = input('筛选书架编号或业务编号', { placeholder: '搜索书架编号或业务编号', value: query });
+    const find = input('按架号、系统号或业务编号筛选', { placeholder: '搜索架号、系统号或业务编号', value: query });
     const reviewControl = select('按复核状态筛选', statuses, review);
     regionsControl = select('按区域筛选', [['', '全部区域'], ['unassigned', '未分配']], area);
-    const sortControl = select('清单排序', [['map', '地图顺序'], ['code', '书架编号'], ['region', '区域排号']], sort);
+    const sortControl = select('清单排序', [['map', '地图顺序'], ['code', '系统号'], ['region', '区域排号']], sort);
     const more = button('多选', () => {
       multiselect = !multiselect;
       more.setAttribute('aria-pressed', String(multiselect));
@@ -156,40 +185,102 @@ export function createInspector(app) {
     heading = element('h2', {}, '书架清单');
     meter = element('progress', { 'aria-label': '书架复核进度' });
     meterLabel = element('span');
+    deletedCleanup = element('div', { className: 'shelf-cleanup form-row', hidden: true },
+      button('清空已删除…', undefined, { 'data-command': 'shelf.clearDeleted' }));
     activeList = element('div', { className: 'shelf-scroll', role: 'listbox', 'aria-label': '书架清单', 'aria-multiselectable': 'true' });
     shelfRoot = element('div', { className: 'shelf-content' },
       element('div', { className: 'inspector-heading' }, heading, more),
       element('div', { className: 'review-meter' }, meterLabel, meter), find,
       element('div', { className: 'shelf-filters' }, reviewControl, regionsControl, sortControl),
-      element('div', { className: 'shelf-head' }, ['架号', '业务编号', '区域', '状态', ''].map(label => element('span', {}, label))),
+      deletedCleanup,
+      element('div', { className: 'shelf-head' }, ['架号', '系统号', '业务编号', '状态', '']
+        .map(label => element('span', { title: label }, label))),
       activeList);
     root.replaceChildren(shelfRoot);
+  }
+
+  function regionCard(region, active, shelves, labels, regionsById) {
+    const numbering = labels?.byRegion?.get(region.id);
+    const prefix = numbering?.effectivePrefix ?? region.prefix;
+    const source = regionsById.get(region.rule.continueFromRegionId);
+    const members = numbering?.shelfIds ?? [...shelves.values()].filter(shelf => shelf.regionId === region.id)
+      .map(shelf => shelf.id);
+    const range = numbering?.startRack == null ? '' : ' · ' + [
+      numbering.startRack, numbering.endRack,
+    ].map(rack => prefix + rack + '架').join('–');
+    const continuation = source ? ' · 接续 ' + source.displayCode : '';
+    const business = region.businessCode ? ' · 业务编号 ' + region.businessCode : '';
+    const card = button([element('strong', {}, region.displayCode), element('span', { title: region.name }, region.name),
+      element('small', {}, members.length + ' 架' + range + continuation + business)], () => app.selectRegion(region.id),
+    { className: 'region-card' + (active ? ' selected' : ''), 'data-region-id': region.id, 'aria-pressed': String(active) });
+    card.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      app.showRegionMenu(region.id, [event.clientX, event.clientY]);
+    });
+    if (!members.length) return card;
+    const list = element('ul', { className: 'region-member-list' });
+    const details = element('details', { className: 'region-members', open: expandedRegions.has(region.id) },
+      element('summary', {}, '查看成员'), list);
+    function renderMembers() {
+      if (list.childElementCount) return;
+      for (const id of members) {
+        const shelf = shelves.get(id);
+        if (!shelf) continue;
+        const rackCode = labels?.byShelf?.get(id)?.rackCode;
+        list.append(element('li', {}, button([rackCode, shelf.displayCode].filter(Boolean).join(' · '),
+          () => app.run('shelf.locate', { shelfId: id }), { 'data-region-member': id })));
+      }
+    }
+    if (details.open) renderMembers();
+    details.addEventListener('toggle', () => {
+      if (!details.isConnected) return;
+      if (details.open) {
+        expandedRegions.add(region.id);
+        renderMembers();
+      } else expandedRegions.delete(region.id);
+    });
+    return element('article', {}, card, details);
+  }
+
+  function renderRegions(state) {
+    const scope = JSON.stringify([state.sessionId, state.versionId]);
+    const regions = state.snapshot?.regions ?? [];
+    const active = regions.find(region => region.id === state.selectedRegionId);
+    const key = JSON.stringify([scope, state.status, state.revision, state.selectedRegionId, active?.businessCode, state.readOnly]);
+    if (key === regionFormKey) return;
+    regionFormKey = key;
+    if (scope !== regionScope) {
+      regionScope = scope;
+      expandedRegions.clear();
+    }
+    shelfRoot = undefined;
+    activeList = undefined;
+    const list = element('div', { className: 'region-scroll' });
+    const shelves = new Map((state.snapshot?.shelves ?? []).filter(shelf => shelf.lifecycle === 'active')
+      .map(shelf => [shelf.id, shelf]));
+    const regionsById = new Map(regions.map(region => [region.id, region]));
+    for (const region of regions) list.append(regionCard(region, region === active, shelves, state.shelfLabels, regionsById));
+    const action = (id, label) => {
+      const entry = commandState(id, state);
+      return button(label ?? entry.label, undefined,
+        { 'data-command': id, disabled: !entry.enabled, title: entry.reason || entry.label });
+    };
+    if (active) list.append(element('section', { className: 'region-form form-stack', 'aria-label': '区域功能' },
+      element('div', { className: 'form-row' }, action('region.businessCode')),
+      element('div', { className: 'form-row' }, action('region.settings'), action('region.boundary'),
+        action('region.layout', '成组排布…'), action('region.orderMenu'), action('region.remove')),
+      element('div', { className: 'form-row' }, action('region.json'), action('region.png'))));
+    else if (!regions.length) list.append(element('p', { className: 'muted' }, '暂无已标注区域。'));
+    root.replaceChildren(element('div', { className: 'inspector-heading region-heading' },
+      element('h2', {}, '区域清单'), element('div', { className: 'form-row' },
+        action('region.regroup', '整图重新划区'), action('region.new', '＋ 新建'))), list);
   }
 
   function render() {
     for (const tab of tabs.querySelectorAll('button')) tab.setAttribute('aria-selected', String(tab.dataset.tab === page));
     const state = app.context();
-    if (page === 'regions') {
-      const key = JSON.stringify([state.versionId, state.revision, state.selectedRegionId, state.readOnly]);
-      if (key === regionFormKey) return;
-      regionFormKey = key;
-      shelfRoot = undefined;
-      activeList = undefined;
-      const regions = state.snapshot?.regions ?? [];
-      const list = element('div', { className: 'region-scroll' });
-      const active = regions.find(region => region.id === state.selectedRegionId);
-      for (const region of regions) {
-        const count = state.snapshot.shelves.filter(shelf => shelf.regionId === region.id && shelf.lifecycle === 'active').length;
-        list.append(button([element('strong', {}, region.displayCode), element('span', {}, region.name),
-          element('small', {}, count + ' 架')], () => app.selectRegion(region.id),
-        { className: 'region-card' + (region === active ? ' selected' : '') }));
-      }
-      if (active) list.append(app.regionInspector(active));
-      else if (!regions.length) list.append(element('p', { className: 'muted' }, '暂无已标注区域。'));
-      root.replaceChildren(element('div', { className: 'inspector-heading' }, element('h2', {}, '区域清单'),
-        button('＋ 新建', () => app.run('region.new'), { disabled: state.status !== 'draft' || state.readOnly })), list);
-      return;
-    }
+    if (page === 'regions') return renderRegions(state);
     regionFormKey = undefined;
     ensureShelfStructure();
     const choices = [['', '全部区域'], ['unassigned', '未分配'],

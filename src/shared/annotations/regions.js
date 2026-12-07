@@ -1,10 +1,15 @@
 import {
-  dot2, edgeCross, hitQuad, metres, minimumShelfTurn, offset2, polygonError,
+  dot2, edgeCross, HIT_QUAD_TOLERANCE, hitQuad, metres, minimumShelfTurn, offset2, polygonError,
   polygonsOverlap, positiveInteger, projectionOverlap, projectionRange, quadCenter,
   quadError, REGION_EPSILON, shelfFrame, shelfGeometry, toGrid, twiceArea,
 } from './geometry.js';
 
 const REGION_PADDING = .25;
+export const DEFAULT_SECTION_WIDTH_M = .875;
+
+export function estimateShelfColumns(lengthM) {
+  return Math.max(1, Math.round(lengthM / DEFAULT_SECTION_WIDTH_M));
+}
 
 function convexHull(points){
   const sorted=points.slice().sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
@@ -45,14 +50,16 @@ function shelfRegionHull(shelves,map,padding=0){
     return [Math.min(map.width-.5,Math.max(-.5,x)),Math.min(map.height-.5,Math.max(-.5,y))];
   });
 }
-export function computeRegionHull(memberShelves,otherPolygons,map){
-  const tight=shelfRegionHull(memberShelves,map);
-  const error=polygonError(tight,map);
-  if(error)return {corners:null,error};
-  const overlaps=points=>otherPolygons.some(other=>polygonsOverlap(points,other));
-  if(overlaps(tight))return {corners:null,error:'区域边界与其他区域重叠。'};
-  const padded=shelfRegionHull(memberShelves,map,REGION_PADDING);
-  return {corners:polygonError(padded,map) || overlaps(padded)?tight:padded,error:''};
+export function computeRegionHull({ region, members, regions, shelves, map }) {
+  const tight = members.length ? shelfRegionHull(members, map) : region.corners;
+  const error = polygonError(tight, map);
+  if (error) return { corners: null, error };
+  const conflicts = corners => findRegionShelfConflicts([...regions, { ...region, corners }], shelves);
+  const [conflict] = conflicts(tight);
+  if (conflict) return { corners: null, error: regionShelfConflictMessage(conflict), conflict };
+  if (!members.length) return { corners: tight, error: '' };
+  const padded = shelfRegionHull(members, map, REGION_PADDING);
+  return { corners: polygonError(padded, map) || conflicts(padded).length ? tight : padded, error: '' };
 }
 
 function naturalShelfNeighbours(a,b){
@@ -115,6 +122,37 @@ export function detectNaturalRegions(shelves,map){
     .map(({members})=>members.map(f=>f.id).sort());
 }
 
+export function matchRegroupedRegions(previousRegions, groups) {
+  const groupByShelf = new Map();
+  for (const [groupIndex, shelfIds] of groups.entries()) {
+    for (const shelfId of shelfIds) groupByShelf.set(shelfId, groupIndex);
+  }
+  const candidates = previousRegions.flatMap(({ shelfIds }, regionIndex) => {
+    const sharedByGroup = new Map();
+    for (const shelfId of shelfIds) {
+      const groupIndex = groupByShelf.get(shelfId);
+      if (groupIndex !== undefined) sharedByGroup.set(groupIndex, (sharedByGroup.get(groupIndex) ?? 0) + 1);
+    }
+    return Array.from(sharedByGroup, ([groupIndex, count]) => ({ regionIndex, groupIndex, count }));
+  });
+  candidates.sort((a, b) => b.count - a.count || a.regionIndex - b.regionIndex || a.groupIndex - b.groupIndex);
+
+  const matchedRegions = new Map();
+  const usedGroups = new Set();
+  for (const { regionIndex, groupIndex } of candidates) {
+    if (matchedRegions.has(regionIndex) || usedGroups.has(groupIndex)) continue;
+    matchedRegions.set(regionIndex, groups[groupIndex]);
+    usedGroups.add(groupIndex);
+  }
+  const matches = [];
+  const removedRegions = [];
+  for (const [regionIndex, region] of previousRegions.entries()) {
+    if (matchedRegions.has(regionIndex)) matches.push({ region, shelfIds: matchedRegions.get(regionIndex) });
+    else removedRegions.push(region);
+  }
+  return { matches, newGroups: groups.filter((_, index) => !usedGroups.has(index)), removedRegions };
+}
+
 export function orderRegionShelves(memberShelves, rule, map) {
   if (!memberShelves.length) return [];
   const byRow = rule.majorAxis === 'row';
@@ -155,32 +193,63 @@ export function orderRegionShelves(memberShelves, rule, map) {
 function startIndex(corners,n,map){
   return n.start??(twiceArea(corners)*map.resX*map.resY<0?(n.edge+1)%4:n.edge);
 }
-export function regionalShelfNaming(shelf,direction,map){
-  if(!direction)return null;
-  const {corners,naming}=shelf;
-  const {axis,angle}=shelfGeometry(corners,map.resX,map.resY,shelf.axis);
-  // Cross the actual long faces in the row direction, or column direction for upright shelves.
-  const dim=Math.abs(Math.sin(angle))>Math.abs(Math.cos(angle))?0:1;
-  const resolution=dim===0?map.resX:map.resY;
-  const midpoint=e=>(corners[e][dim]+corners[(e+1)%4][dim])/2;
-  const edge=(midpoint(axis+2)-midpoint(axis))*resolution*direction[dim]>=0?axis:axis+2;
-  if(!naming || naming.edge%2!==axis)return {edge,a:naming?.a,b:naming?.b};
-  if(naming.edge===edge)return naming;
-  return {edge,start:(startIndex(corners,naming,map)+2)%4,a:naming.b,b:naming.a};
+
+export function orderedFaceStart(corners, edge, rule, map) {
+  const end = (edge + 1) % 4;
+  const [x1, y1] = metres(corners[edge], map);
+  const [x2, y2] = metres(corners[end], map);
+  const horizontal = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
+  const forward = horizontal
+    ? (x1 <= x2) !== (rule?.columnOrder === 'rtl')
+    : (y1 >= y2) !== (rule?.rowOrder === 'btt');
+  return forward ? edge : end;
+}
+
+function regionalFaceEdge(corners, { axis, angle }, direction, map) {
+  const dim = Math.abs(Math.sin(angle)) > Math.abs(Math.cos(angle)) ? 0 : 1;
+  const resolution = dim === 0 ? map.resX : map.resY;
+  const midpoint = edge => (corners[edge][dim] + corners[(edge + 1) % 4][dim]) / 2;
+  return (midpoint(axis + 2) - midpoint(axis)) * resolution * direction[dim] >= 0 ? axis : axis + 2;
+}
+
+export function regionalShelfNaming(shelf, direction, map, rule) {
+  const { corners, naming } = shelf;
+  if (!direction && !naming && !positiveInteger(shelf.rackNumber)) return null;
+  const geometry = shelfGeometry(corners, map.resX, map.resY, shelf.axis);
+  const edge = direction ? regionalFaceEdge(corners, geometry, direction, map)
+    : naming?.edge ?? geometry.axis;
+  if (shelf.source?.namingCleared && !shelf.faceConfig) return { edge };
+  const onLongEdge = naming?.edge % 2 === geometry.axis;
+  const flipped = onLongEdge && naming.edge !== edge;
+  const [a, b] = flipped ? [naming.b, naming.a] : [naming?.a, naming?.b];
+  const startColumn = naming?.startColumn ?? 1;
+  if (naming?.start !== undefined && naming.columnAligned !== true) {
+    if (!onLongEdge) return { edge, a, b, startColumn };
+    return { ...naming, edge, a, b, startColumn, start: (naming.start + (flipped ? 2 : 0)) % 4 };
+  }
+  const estimated = estimateShelfColumns(geometry.length);
+  return {
+    edge, a: a ?? estimated, b: b ?? estimated, startColumn,
+    columnAligned: true, start: orderedFaceStart(corners, edge, rule, map),
+  };
 }
 export function facePointIndices(corners,n,map){
   const start=startIndex(corners,n,map);
   const end=start===n.edge?(n.edge+1)%4:n.edge;
+  if (n.columnAligned === true) return [start, end, (end + 2) % 4, (start + 2) % 4];
   return [start,end,(start+2)%4,(end+2)%4];
 }
 export function pointNames(corners,n,code,map){
   const names=['','','',''];
   if(!n || !code || !positiveInteger(n.a) || !positiveInteger(n.b))return names;
+  const first = positiveInteger(n.startColumn) ? n.startColumn : 1;
+  const aLast = first + (n.a - 1), bLast = first + (n.b - 1);
+  if (!positiveInteger(aLast) || !positiveInteger(bLast)) return names;
   const [aStart,aEnd,bStart,bEnd]=facePointIndices(corners,n,map);
-  names[aStart]=code+'A面1列S';
-  names[aEnd]=code+'A面'+n.a+'列E';
-  names[bStart]=code+'B面1列S';
-  names[bEnd]=code+'B面'+n.b+'列E';
+  names[aStart]=code+'A面'+first+'列S';
+  names[aEnd]=code+'A面'+aLast+'列E';
+  names[bStart]=code+'B面'+first+'列S';
+  names[bEnd]=code+'B面'+bLast+'列E';
   return names;
 }
 
@@ -188,46 +257,118 @@ export function regionPrefixError(prefix){
   return typeof prefix!=='string' || !prefix.trim() || /[,\r\n]/.test(prefix)?
     '区域前缀不能为空，也不能含英文逗号或换行。':'';
 }
-export function computeRegionalNumbering(regions,shelves,map){
-  const byRegion=new Map(),byShelf=new Map(),prefixes=new Set();
-  const available=new Map(shelves.map(shelf=>[shelf.id,shelf]));
-  let previousEnd=0;
-  for(const region of regions){
-    const {id,prefix,numberingMode,startRack,majorAxis='column',columnOrder,rowOrder,snake}=region;
-    if(byRegion.has(id))return {ok:false,error:'区域标识重复。'};
-    const prefixError=regionPrefixError(prefix);
-    if(prefixError)return {ok:false,error:prefixError};
-    if(prefixes.has(prefix))return {ok:false,error:'区域前缀 '+prefix+' 已被使用。'};
+const numberingFailure = error => ({ ok: false, error });
+
+/** Resolve dependencies in display order, then return sources before their dependants. */
+export function resolveRegionContinuationGraph(regions) {
+  const byId = new Map(regions.map(region => [region.id, region]));
+  if (byId.size !== regions.length) return numberingFailure('区域标识重复。');
+  const sourceByRegion = new Map(), explicitSources = new Set();
+  let previousOccupied = null;
+  for (const region of regions) {
+    const { id, prefix, numberingMode, continueFromRegionId: explicit, shelfIds } = region;
+    if (explicit != null) {
+      if (numberingMode !== 'continue' || !byId.has(explicit) || explicit === id) {
+        return numberingFailure(prefix + ' 的接续源区域无效。');
+      }
+      if (explicitSources.has(explicit)) {
+        return numberingFailure(byId.get(explicit).prefix + ' 已被其他区域接续。');
+      }
+      explicitSources.add(explicit);
+      sourceByRegion.set(id, explicit);
+    } else if (numberingMode === 'continue' && shelfIds.length && previousOccupied !== null) {
+      sourceByRegion.set(id, previousOccupied);
+    }
+    if (shelfIds.length) previousOccupied = id;
+  }
+  const orderedRegionIds = [], resolved = new Set();
+  for (const { id } of regions) {
+    const chain = new Set();
+    for (let current = id; current !== undefined && !resolved.has(current); current = sourceByRegion.get(current)) {
+      if (chain.has(current)) return numberingFailure('区域编号规则形成接续循环，请调整源区域或区域顺序。');
+      chain.add(current);
+    }
+    for (const current of [...chain].reverse()) {
+      resolved.add(current);
+      orderedRegionIds.push(current);
+    }
+  }
+  return { ok: true, error: '', sourceByRegion, orderedRegionIds };
+}
+
+function numberingMembers(regions, available) {
+  const membersByRegion = new Map(), prefixes = new Set();
+  for (const region of regions) {
+    const { id, prefix, numberingMode, startRack, majorAxis = 'column', columnOrder, rowOrder, snake } = region;
+    const prefixError = regionPrefixError(prefix);
+    if (prefixError) return numberingFailure(prefixError);
+    if (prefixes.has(prefix)) return numberingFailure('区域前缀 ' + prefix + ' 已被使用。');
     prefixes.add(prefix);
-    if(!Array.isArray(region.shelfIds) || !['independent','continue'].includes(numberingMode) || !positiveInteger(startRack) ||
-       !['column','row'].includes(majorAxis) ||
-       !['ltr','rtl'].includes(columnOrder) || !['ttb','btt'].includes(rowOrder) ||
-       typeof snake!=='boolean')return {ok:false,error:prefix+' 的编号规则无效。'};
-    const memberShelves=[];
-    for(const shelfId of region.shelfIds){
-      const shelf=available.get(shelfId);
-      if(!shelf)return {ok:false,error:prefix+' 的书架 '+shelfId+' 已不存在或重复归区。'};
-      memberShelves.push(shelf);
+    if (!Array.isArray(region.shelfIds) || !['independent', 'continue'].includes(numberingMode) ||
+        !positiveInteger(startRack) || !['column', 'row'].includes(majorAxis) ||
+        !['ltr', 'rtl'].includes(columnOrder) || !['ttb', 'btt'].includes(rowOrder) ||
+        typeof snake !== 'boolean') return numberingFailure(prefix + ' 的编号规则无效。');
+    const members = [];
+    for (const shelfId of region.shelfIds) {
+      const shelf = available.get(shelfId);
+      if (!shelf) return numberingFailure(prefix + ' 的书架 ' + shelfId + ' 已不存在或重复归区。');
+      members.push(shelf);
       available.delete(shelfId);
     }
-    if(!memberShelves.length){
-      byRegion.set(id,{startRack:null,endRack:null,shelfIds:[]});
-      continue;
-    }
-    const start=numberingMode==='continue'?previousEnd+1:startRack;
-    const end=start+(memberShelves.length-1);
-    if(!positiveInteger(start) || !positiveInteger(end))
-      return {ok:false,error:prefix+' 的架号超出安全整数范围。'};
-    const ordered=orderRegionShelves(memberShelves,region,map);
-    const shelfIds=ordered.map(({shelf})=>shelf.id);
-    byRegion.set(id,{startRack:start,endRack:end,shelfIds});
-    ordered.forEach(({shelf,direction},i)=>{
-      const rack=start+i;
-      byShelf.set(shelf.id,{regionId:id,rack,rackCode:prefix+rack+'架',direction});
-    });
-    previousEnd=end;
+    membersByRegion.set(id, members);
   }
-  return {ok:true,error:'',byRegion,byShelf,unassignedIds:[...available.keys()]};
+  return { ok: true, membersByRegion };
+}
+
+function effectiveRegionNumbering(region, source, count) {
+  const { continueFromRegionId = null, numberingMode, prefix, startRack } = region;
+  const effectivePrefix = continueFromRegionId === null ? prefix : source.effectivePrefix;
+  const startingAt = numberingMode === 'continue' && count ? 1 : startRack;
+  const effectiveStartRack = !source ? startingAt
+    : source.endRack === null ? source.effectiveStartRack : source.endRack + 1;
+  return {
+    effectivePrefix, effectiveStartRack, continueFromRegionId,
+  };
+}
+
+function assignRegionRacks(ordered, range, region, byShelf) {
+  const reservedRacks = new Set(ordered.map(({ shelf }) => shelf.rackNumber).filter(positiveInteger));
+  let nextAutoRack = range.effectiveStartRack;
+  let startRack = null, endRack = null;
+  for (const { shelf, direction } of ordered) {
+    const rackLocked = positiveInteger(shelf.rackNumber);
+    if (!rackLocked) while (reservedRacks.has(nextAutoRack)) nextAutoRack += 1;
+    const rack = rackLocked ? shelf.rackNumber : nextAutoRack++;
+    if (!positiveInteger(rack)) return null;
+    startRack = startRack === null ? rack : Math.min(startRack, rack);
+    endRack = endRack === null ? rack : Math.max(endRack, rack);
+    byShelf.set(shelf.id, {
+      regionId: region.id, rack, rackLocked, rackCode: range.effectivePrefix + rack + '架', direction,
+      rule: region,
+    });
+  }
+  return { ...range, startRack, endRack, shelfIds: ordered.map(({ shelf }) => shelf.id) };
+}
+
+export function computeRegionalNumbering(regions, shelves, map) {
+  const available = new Map(shelves.map(shelf => [shelf.id, shelf]));
+  const membership = numberingMembers(regions, available);
+  if (!membership.ok) return membership;
+  const graph = resolveRegionContinuationGraph(regions);
+  if (!graph.ok) return graph;
+  const regionsById = new Map(regions.map(region => [region.id, region]));
+  const byRegion = new Map(regions.map(({ id }) => [id, null])), byShelf = new Map();
+  for (const id of graph.orderedRegionIds) {
+    const region = regionsById.get(id);
+    const members = membership.membersByRegion.get(id);
+    const source = byRegion.get(graph.sourceByRegion.get(id));
+    const range = effectiveRegionNumbering(region, source, members.length);
+    const ordered = orderRegionShelves(members, region, map);
+    const assigned = positiveInteger(range.effectiveStartRack) && assignRegionRacks(ordered, range, region, byShelf);
+    if (!assigned) return numberingFailure(region.prefix + ' 的架号超出安全整数范围。');
+    byRegion.set(id, assigned);
+  }
+  return { ok: true, error: '', byRegion, byShelf, unassignedIds: [...available.keys()] };
 }
 
 function defaultRegion({id,rev=1,corners=[],shelfIds=[]}){
@@ -241,12 +382,81 @@ function refreshRegionPrefixes(regions){
 function regionNumber(id){
   return typeof id==='string' && /^R[0-9]{3,}$/.test(id)?Number(id.slice(1)):0;
 }
-function regionBoundaryConflicts(regions){
-  for(const [i,region] of regions.entries()){
-    const other=regions.slice(0,i).find(peer=>polygonsOverlap(region.corners,peer.corners));
-    if(other)return other.prefix+' 与 '+region.prefix+' 的区域边界重叠。';
+function polygonBounds(points) {
+  let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+  for (const [x, y] of points) {
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    bottom = Math.min(bottom, y);
+    top = Math.max(top, y);
   }
-  return '';
+  return { left, right, bottom, top };
+}
+
+function regionBounds(points) {
+  const bounds = polygonBounds(points);
+  const spanX = bounds.right - bounds.left;
+  const spanY = bounds.top - bounds.bottom;
+  const tolerance = HIT_QUAD_TOLERANCE + 16 * Number.EPSILON * spanX * spanY;
+  let paddingX = tolerance, paddingY = tolerance;
+  for (const [i, point] of points.entries()) {
+    const before = points[(i + points.length - 1) % points.length];
+    const after = points[(i + 1) % points.length];
+    const scale = tolerance / Math.abs(edgeCross(before, point, after));
+    // At each extremum, either adjacent edge can admit points just outside the box.
+    // Divide the edge-cross tolerance by their turn to cover even very acute vertices.
+    if (!Number.isFinite(scale)) return { left: -Infinity, right: Infinity, bottom: -Infinity, top: Infinity };
+    paddingX = Math.max(paddingX, scale * (Math.abs(point[1] - before[1]) + Math.abs(after[1] - point[1])));
+    paddingY = Math.max(paddingY, scale * (Math.abs(point[0] - before[0]) + Math.abs(after[0] - point[0])));
+  }
+  return {
+    left: bounds.left - paddingX, right: bounds.right + paddingX,
+    bottom: bounds.bottom - paddingY, top: bounds.top + paddingY,
+  };
+}
+
+function shelfBounds(shelves) {
+  const checked = [];
+  for (const shelf of shelves) {
+    const points = shelf.corners ?? shelf.cornersGrid;
+    if (points?.length !== 4 || (shelf.lifecycle && shelf.lifecycle !== 'active')) continue;
+    checked.push({ shelf, points, ...polygonBounds(points) });
+  }
+  return checked;
+}
+
+function shelvesInside(region, shelves) {
+  const points = region.corners ?? region.boundaryGrid;
+  if (!(points?.length >= 3)) return [];
+  const bounds = regionBounds(points);
+  return shelves.filter(({ left, right, bottom, top, points: corners }) =>
+    left >= bounds.left && right <= bounds.right && bottom >= bounds.bottom && top <= bounds.top &&
+    corners.every(point => hitQuad(point, points))).map(({ shelf }) => shelf);
+}
+
+function regionsByShelf(regions, shelves) {
+  const matches = new Map();
+  for (const region of regions) {
+    for (const shelf of shelvesInside(region, shelves)) {
+      const containing = matches.get(shelf);
+      if (containing) containing.push(region);
+      else matches.set(shelf, [region]);
+    }
+  }
+  return matches;
+}
+
+function conflictsOf(matches) {
+  return [...matches].flatMap(([shelf, regions]) => regions.length > 1 ? [{ shelf, regions }] : []);
+}
+
+export function findRegionShelfConflicts(regions, shelves) {
+  return regions.length > 1 ? conflictsOf(regionsByShelf(regions, shelfBounds(shelves))) : [];
+}
+
+export function regionShelfConflictMessage({ shelf, regions }) {
+  const codes = regions.map(region => region.displayCode ?? region.id).join('、');
+  return `书架 ${shelf.displayCode ?? shelf.id} 被区域 ${codes} 同时完整包含，请调整区域边界。`;
 }
 function cloneRegion(region){
   return {...region,shelfIds:region.shelfIds.slice(),corners:region.corners.map(p=>p.slice())};
@@ -263,14 +473,22 @@ function rebuildRegionBoundaries(regions,shelves,map){
     const error=polygonError(region.corners,map);
     if(error)return region.prefix+'：'+error;
   }
-  const conflict=regionBoundaryConflicts(regions);
-  if(conflict)return conflict;
-  // Every padded hull is compared against other tight hulls and any padding already accepted.
+  const checkedShelves = shelfBounds(shelves);
+  const matches = regionsByShelf(regions, checkedShelves);
+  const [conflict] = conflictsOf(matches);
+  if (conflict) return regionShelfConflictMessage(conflict);
+  // Compare each candidate against the tight and already accepted padded boundaries.
   for(const [i,region] of regions.entries()){
     if(members[i].length){
       const padded=shelfRegionHull(members[i],map,REGION_PADDING);
-      if(!polygonError(padded,map) && regions.every(other=>other===region || !polygonsOverlap(padded,other.corners)))
-        region.corners=padded;
+      if (!polygonError(padded, map)) {
+        const contained = shelvesInside({ corners: padded }, checkedShelves);
+        if (contained.every(shelf => !matches.has(shelf) || matches.get(shelf)[0] === region)) {
+          for (const [shelf, [owner]] of matches) if (owner === region) matches.delete(shelf);
+          for (const shelf of contained) matches.set(shelf, [region]);
+          region.corners = padded;
+        }
+      }
     }
     if(previous[i].length && !equalRegionCorners(previous[i],region.corners)){
       if(!positiveInteger(region.rev+1))return region.prefix+' 的区域修订号超出安全整数范围。';
@@ -341,9 +559,11 @@ export function planRegionMutation({regions,shelves,map,maxRegionNumber=0,action
     case 'rule': {
       if(!selectedRegion)return fail('请选择区域。');
       const patch=action.rule;
-      for(const key of ['prefix','prefixCustom','numberingMode','startRack','majorAxis','columnOrder','rowOrder','snake']){
+      for(const key of ['prefix','prefixCustom','numberingMode','startRack','majorAxis','columnOrder','rowOrder','snake','continueFromRegionId']){
         if(Object.hasOwn(patch,key))selectedRegion[key]=patch[key];
       }
+      if(selectedRegion.numberingMode==='independent' && selectedRegion.continueFromRegionId!=null)
+        selectedRegion.continueFromRegionId=null;
       if(Object.hasOwn(patch,'prefix')){
         const error=regionPrefixError(patch.prefix);
         if(error)return fail(error);
@@ -387,8 +607,13 @@ export function planRegionMutation({regions,shelves,map,maxRegionNumber=0,action
   refreshRegionPrefixes(next);
   const numbering=computeRegionalNumbering(next,shelves,map);
   if(!numbering.ok)return fail(numbering.error);
-  const error=rebuild?rebuildRegionBoundaries(next,shelves,map):regionBoundaryConflicts(next);
-  if(error)return fail(error);
+  if (rebuild) {
+    const error = rebuildRegionBoundaries(next, shelves, map);
+    if (error) return fail(error);
+  } else {
+    const [conflict] = findRegionShelfConflicts(next, shelves);
+    if (conflict) return fail(regionShelfConflictMessage(conflict));
+  }
   return {ok:true,error:'',regions:next,maxRegionNumber,numbering};
 }
 
@@ -396,9 +621,9 @@ export function migrateLegacyRegions(legacyRegions,shelves,map,maxRegionNumber=0
   if(!legacyRegions.length){
     const result=planRegionMutation({regions:[],shelves,map,maxRegionNumber,action:{type:'auto'}});
     return {regions:result.regions??[],maxRegionNumber:result.maxRegionNumber??maxRegionNumber,
-      skippedIds:[],invalidIds:[],error:result.error};
+      skippedIds:[],invalidIds:[],conflicts:[],error:result.error};
   }
-  const regions=[],skippedIds=[],invalidIds=[],seen=new Set(),claimed=new Set();
+  const regions=[],skippedIds=[],invalidIds=[],conflicts=[],seen=new Set(),claimed=new Set();
   for(const legacy of legacyRegions){
     const id=legacy?.id;
     const number=regionNumber(id);
@@ -412,14 +637,21 @@ export function migrateLegacyRegions(legacyRegions,shelves,map,maxRegionNumber=0
     seen.add(id);
     const members=shelves.filter(f=>!claimed.has(f.id) && hitQuad(quadCenter(f.corners),legacy.corners));
     const shelfIds=members.map(f=>f.id);
+    const region = defaultRegion({ id, corners: legacy.corners.map(point => point.slice()), shelfIds });
+    const { corners, error, conflict } = computeRegionHull({ region, members, regions, shelves, map });
+    if (conflict) {
+      skippedIds.push(id);
+      conflicts.push(conflict);
+      continue;
+    }
+    if (error) {
+      invalidIds.push(id);
+      continue;
+    }
     shelfIds.forEach(shelfId=>claimed.add(shelfId));
-    const otherPolygons=regions.map(r=>r.corners);
-    const {corners,error}=members.length?computeRegionHull(members,otherPolygons,map):
-      {corners:legacy.corners.map(p=>p.slice()),error:otherPolygons.some(p=>polygonsOverlap(legacy.corners,p))};
-    if(error){skippedIds.push(id);continue;}
     const rev=equalRegionCorners(legacy.corners,corners) || !positiveInteger(legacy.rev+1)?legacy.rev:legacy.rev+1;
-    regions.push(defaultRegion({id,rev,corners,shelfIds}));
+    regions.push({ ...region, rev, corners });
   }
   refreshRegionPrefixes(regions);
-  return {regions,maxRegionNumber,skippedIds,invalidIds,error:''};
+  return {regions,maxRegionNumber,skippedIds,invalidIds,conflicts,error:''};
 }

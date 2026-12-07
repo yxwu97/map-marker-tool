@@ -1,0 +1,8 @@
+{
+  "dispatcher_agent": "/root",
+  "reviewer_agent": "/root/review",
+  "role": "ewan-plan-reviewer",
+  "submission_run_id": "plan-20261206-02-shelf-edit-review",
+  "policy_id": "formal-review",
+  "activity": "由 collaboration.spawn_agent 指派，对计划、需求、源码及回归用例进行独立只读审核，返回九点清单及分级意见。"
+}

@@ -57,7 +57,7 @@ export function createPopups(workbench) {
     const search = input('搜索命令或对象', { placeholder: '输入动作或对象，例如「编辑四角」或「S006」' });
     const entries = element('div', { className: 'command-entries' });
     const selected = context.snapshot?.shelves.filter(shelf => context.selectedIds.includes(shelf.id)).map(shelf => shelf.displayCode);
-    const contextLine = [context.map?.name, context.version?.versionLabel, selected?.length ? '已选 ' + selected.join('、') : null]
+    const contextLine = [context.map?.name, selected?.length ? '已选 ' + selected.join('、') : null]
       .filter(Boolean).join('  /  ');
     const panel = element('section', { id: 'command-palette', role: 'dialog', 'aria-label': '命令面板' },
       element('div', { className: 'palette-search' }, element('span', {}, '⌕'), search,

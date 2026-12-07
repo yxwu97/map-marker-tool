@@ -16,7 +16,7 @@ export function openImportDialog(workbench) {
   const floor = input('楼层标识', { placeholder: '可留空', maxlength: 64 });
   const namePane = element('div', { className: 'form-row' }, field('地图名称', label), field('楼层标识', floor));
   const choose = button('选择底图…', chooseMap);
-  const confirm = button('导入并创建草稿', commit, { className: 'primary', disabled: true });
+  const confirm = button('确认导入底图', commit, { className: 'primary', disabled: true });
   let confirmation;
 
   function clearPreview() {
